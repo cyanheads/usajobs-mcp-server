@@ -24,7 +24,8 @@
         "NODE_ENV": "production",
         "USAJOBS_CLAMP_LIMITS": "${user_config.clamp_limits}",
         "USAJOBS_CACHE_DIR": "${user_config.cache_dir}",
-        "CANVAS_PROVIDER_TYPE": "none"
+        "CANVAS_PROVIDER_TYPE": "none",
+        "MCP_LOG_LEVEL": "${user_config.log_level}"
       }
     }
   },
@@ -48,6 +49,13 @@
       "title": "Folder for saved openings",
       "description": "Where to keep the copy of open announcements that lets the first search answer at once. Leave it empty to use your computer's cache folder.",
       "required": false
+    },
+    "log_level": {
+      "type": "string",
+      "title": "Log level",
+      "description": "Minimum level of the server's log messages, such as debug, info, warning, or error.",
+      "required": false,
+      "default": "info"
     }
   }
 }

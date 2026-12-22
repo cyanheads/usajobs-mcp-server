@@ -32,7 +32,7 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "usajobs-mcp-server",
-    "shortDescription": "Search open USAJOBS federal jobs by who may apply, read full text, and analyze hiring history.",
+    "shortDescription": "Search open USAJOBS federal jobs by who may apply, read full text, and analyze hiring history via MCP. STDIO or Streamable HTTP.",
     "longDescription": "Read-only access to USAJOBS, where the US government posts its civilian jobs. Search every open announcement by the groups it accepts, including the ones limited to veterans, current federal employees, or one agency's own staff, and filter by occupation, agency, place, grade, and pay. Read any announcement in full, open or closed, and look at how often an agency has hired for a job, what it advertised, and how many announcements it canceled.",
     "developerName": "cyanheads",
     "category": "research",
