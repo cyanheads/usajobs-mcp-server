@@ -1,13 +1,13 @@
 /**
  * @fileoverview Tests for how much a result may hold: the limit itself, every type it has to
  * count, and that a result below it is the one the engine gives for the caller's own SQL.
- * @module tests/services/canvas-bridge/result-size.test
+ * @module tests/integration/result-size.int.test
  */
 
 import type { CanvasInstance } from '@cyanheads/mcp-ts-core/canvas';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { useCanvas } from '../../helpers/canvas.js';
+import { useCanvas } from '../helpers/canvas.js';
 
 const canvas = useCanvas({ isShared: true });
 

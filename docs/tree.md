@@ -1,6 +1,6 @@
 # usajobs-mcp-server - Directory Structure
 
-Generated on: 2026-12-22 20:03:57
+Generated on: 2026-12-22 20:20:54
 
 ```text
 usajobs-mcp-server/
@@ -247,6 +247,7 @@ usajobs-mcp-server/
 │   ├── integration/
 │   │   ├── canvas-engine.int.test.ts
 │   │   ├── history-dataset.int.test.ts
+│   │   ├── result-size.int.test.ts
 │   │   ├── snapshot-size.int.test.ts
 │   │   ├── staged-history.int.test.ts
 │   │   └── window-room.int.test.ts
@@ -267,7 +268,6 @@ usajobs-mcp-server/
 │   │   │   ├── dataset-tables.test.ts
 │   │   │   ├── datasets.test.ts
 │   │   │   ├── isolation.test.ts
-│   │   │   ├── result-size.test.ts
 │   │   │   ├── sql-guard.test.ts
 │   │   │   └── sql-query.test.ts
 │   │   ├── history/
