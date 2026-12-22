@@ -1,0 +1,885 @@
+/**
+ * @fileoverview Tests for `usajobs_search_history` with a USAJOBS that answers at once: both
+ * surfaces of a result, how inputs are read, pages and what later ones leave out, and every way
+ * a call can be wrong.
+ * @module tests/tools/search-history.tool.test
+ */
+
+import { z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  buildSearchHistoryTool,
+  searchHistoryTool,
+} from '@/mcp-server/tools/definitions/search-history.tool.js';
+import { searchOpeningsTool } from '@/mcp-server/tools/definitions/search-openings.tool.js';
+import { inSeries, location, openTo } from '../helpers/announcements.js';
+import { tablesIn } from '../helpers/markdown-table.js';
+import { HOUR, MINUTE } from '../helpers/openings.js';
+import { AGENCIES, useServices } from '../helpers/services.js';
+import { dataOf, errorIn, leavesOf, plainText } from '../helpers/tool-result.js';
+import { json } from '../helpers/upstream.js';
+import {
+  type AnnouncementRecord,
+  announcement,
+  code,
+  codeListBody,
+  sparseAnnouncement,
+} from '../helpers/usajobs-records.js';
+
+const { archive, codeLists, settle } = useServices();
+
+const strictTool = buildSearchHistoryTool({ canvas: true, clampLimits: false });
+
+type Data = z.infer<typeof searchHistoryTool.output> & {
+  applied: Record<string, unknown>;
+  notice?: string;
+  retrieved_at: string;
+  source: string;
+  totalCount: number;
+};
+
+/** The arguments as a client sends them, whatever their form. */
+type Arguments = Record<string, unknown>;
+
+async function call(input: Arguments, tool = searchHistoryTool) {
+  const result = await settle(runToolContract(tool, input as z.input<typeof tool.input>));
+  if (result.status === 'rejected') throw result.reason;
+  return result.value;
+}
+const search = async (input: Arguments) => dataOf<Data>(await call(input));
+const failed = async (input: Arguments, tool = searchHistoryTool) =>
+  errorIn(await call(input, tool));
+
+const numbersOf = ({ announcements }: Data) =>
+  announcements.map(({ control_number }) => Number(control_number));
+
+const TIDES = inSeries('1360');
+const OREGON = { positionlocations: [location('Astoria', 'Oregon')] };
+
+/** Sparse records in series 1360, numbered down from 1000, so that they come back in this order. */
+const listed = (...records: Partial<AnnouncementRecord>[]) =>
+  records.map((record, index) =>
+    sparseAnnouncement({ usajobsControlNumber: 1000 - index, ...TIDES, ...record }),
+  );
+
+const SOURCE =
+  'USAJOBS (https://www.usajobs.gov), US Office of Personnel Management. Unofficial service, not endorsed by OPM.';
+const DEFAULT_DATES = { opened_from: '2023-01-01', opened_to: '2026-12-22' };
+const SERIES_1360 = '1360 Oceanography';
+
+/** How the text prints a value. */
+function shown(path: string, value: unknown): string {
+  if (path === 'by_year[].partial') return '(partial)';
+  if (typeof value === 'boolean') return value ? 'yes' : 'no';
+  if (typeof value !== 'number' || !path.includes('salary')) return String(value);
+  return `$${value.toLocaleString('en-US')}`;
+}
+
+describe('both surfaces', () => {
+  it('carry the same data, with every field in use', async () => {
+    archive.records = [
+      announcement({
+        usajobsControlNumber: 910000001,
+        positionTitle: 'Tide *Clerk* [senior] | <b>A&B</b> `x` _y_',
+        salaryType: 'Per Hour',
+        minimumSalary: 41,
+        maximumSalary: 52,
+        supervisoryStatus: 'Y',
+        ...openTo('The public', 'Moon | walkers'),
+      }),
+      announcement({
+        usajobsControlNumber: 910000002,
+        positionOpenDate: '2025-03-03',
+        positionCloseDate: '2025-03-20',
+        positionOpeningStatus: 'Job canceled',
+        hiringAgencyCode: 'QXHB',
+        hiringAgencyName: 'Harbor Lights Administration',
+      }),
+      announcement({
+        usajobsControlNumber: 910000003,
+        positionlocations: [location('Location Negotiable', null)],
+      }),
+      announcement({ usajobsControlNumber: 910000004, ...OREGON, payScale: 'WG' }),
+      announcement({
+        usajobsControlNumber: 910000005,
+        positionlocations: [location('Savannah', 'Georgia')],
+      }),
+      // Its date is not one, so it can't be read.
+      announcement({ usajobsControlNumber: 910000006, positionOpenDate: '2026-12-1' }),
+    ];
+
+    const result = await call({
+      series: ['1360'],
+      states: ['OR'],
+      grade_min: '9',
+      keywords: 'tide',
+      limit: 1,
+    });
+
+    const data = dataOf<Data>(result);
+    expect(data).toMatchObject({
+      status: 'complete',
+      totalCount: 2,
+      announcements_read: 5,
+      could_not_compare: { location: 1, grade: 1 },
+      source: SOURCE,
+      notice: '1 record could not be read and is missing from every count here.',
+    });
+    // Nothing the tool can return is missing here, so nothing escapes the comparison below. The
+    // counts of a scope that is too large, and a dataset, have tests of their own.
+    const paths = new Set(leavesOf(data).map(([path]) => path));
+    const { announcements, dataset, window_counts, ...others } = searchHistoryTool.output.shape;
+    for (const field of Object.keys(others)) expect(data).toHaveProperty(field);
+    for (const field of Object.keys(announcements.element.shape)) {
+      expect(
+        [...paths].filter((path) => path.startsWith(`announcements[].${field}`)),
+        field,
+      ).not.toEqual([]);
+    }
+    for (const path of ['by_year[].partial', 'by_year[].canceled_share', 'pay[].grade_max']) {
+      expect(paths).toContain(path);
+    }
+
+    const printed = plainText(result);
+    for (const [path, value] of leavesOf(data)) {
+      expect(printed, path).toContain(shown(path, value));
+    }
+    // Small numbers turn up anywhere, so these are read with their labels.
+    expect(printed).toContain('- Status: complete');
+    expect(printed).toContain('- Announcements read: 5 | Could not compare: ');
+    expect(printed).toMatch(/Could not compare: (?:(?:location|grade) 1(?:; |$)){2}/m);
+    expect(printed).toContain('**Advertised pay (2 of 2 groups)**');
+    expect(printed).toContain('**Agencies (2 of 2)**');
+    expect(printed).toContain('**Series (2 of 2)**');
+    expect(printed).toContain('**2 total**');
+    const text = result.content.map((part) => (part.type === 'text' ? part.text : '')).join('\n');
+    expect(tablesIn(text)).toEqual([
+      [
+        [
+          'Year',
+          'Announcements',
+          'Open to the public',
+          'Canceled',
+          'Canceled share',
+          'Statuses',
+          'Pay plans',
+        ],
+        ['2023', '0', '0', '0', '', '', ''],
+        ['2024', '0', '0', '0', '', '', ''],
+        ['2025', '1', '1', '1', '1', 'Job canceled 1', 'GS 1'],
+        ['2026 (partial)', '1', '1', '0', '0', 'Accepting applications 1', 'GS 1'],
+      ],
+      [
+        ['Year', 'Pay plan', 'Grade', 'Period', 'Announcements', 'Median lowest', 'Median highest'],
+        ['2026', 'GS', '9 to 11', 'Per Hour', '1', '$41', '$52'],
+        ['2025', 'GS', '9 to 11', 'Per Year', '1', '$61,000', '$94,500.5'],
+      ],
+      [
+        ['Code', 'Name', 'Announcements', 'Canceled'],
+        ['QXHB', 'Harbor Lights Administration', '1', '1'],
+        ['QXTB', 'Bureau of Imaginary Tides', '1', '0'],
+      ],
+      [
+        ['Code', 'Name', 'Announcements', 'Canceled'],
+        ['0303', 'Miscellaneous Clerk And Assistant', '2', '1'],
+        ['1360', 'Oceanography', '2', '1'],
+      ],
+    ]);
+  });
+
+  it('carry the same data for the sparsest announcement, and call an absent field absent', async () => {
+    archive.records = [sparseAnnouncement({ usajobsControlNumber: 7 })];
+    const result = await call({ agencies: ['DIVA'], opened_from: '2026-01-01' });
+    const { retrieved_at, ...data } = dataOf<Data>(result);
+
+    expect(data).toEqual({
+      status: 'complete',
+      announcements_read: 1,
+      by_year: [
+        {
+          year: 2026,
+          partial: true,
+          announcements: 1,
+          open_to_public: 0,
+          canceled: 0,
+          canceled_share: 0,
+          by_status: [{ status: 'not published', announcements: 1 }],
+          pay_plans: [],
+        },
+      ],
+      pay: [],
+      pay_group_count: 0,
+      agencies: [
+        { code: 'QX', name: 'Department of Invented Affairs', announcements: 1, canceled: 0 },
+      ],
+      agency_count: 1,
+      series: [],
+      series_count: 0,
+      announcements: [
+        {
+          control_number: '7',
+          title: 'Tide Table Clerk',
+          url: 'https://www.usajobs.gov/job/7',
+          agency: 'Department of Invented Affairs',
+          department: 'Department of Invented Affairs',
+          department_code: 'QX',
+          series: [],
+          open_to: [],
+          locations: [],
+          location_count: 0,
+          remote: false,
+          opens: '2026-12-14',
+          closes: '2027-01-08',
+          open_now: true,
+        },
+      ],
+      totalCount: 1,
+      source: SOURCE,
+      applied: {
+        agencies: ['QX Department of Invented Affairs'],
+        opened_from: '2026-01-01',
+        opened_to: '2026-12-22',
+      },
+    });
+    const printed = plainText(result);
+    for (const [path, value] of leavesOf({ ...data, retrieved_at })) {
+      expect(printed, path).toContain(shown(path, value));
+    }
+    expect(printed).toContain('**Advertised pay (0 of 0 groups):** none');
+    expect(printed).toContain('**Series (0 of 0):** none');
+    expect(printed).not.toMatch(/undefined|null|NaN|No announcements/);
+  });
+
+  it('say what an empty result is about', async () => {
+    const result = await call({ series: ['1360'], opened_from: '2025-06-01' });
+
+    const { retrieved_at, ...data } = dataOf<Data>(result);
+    const none = {
+      announcements: 0,
+      open_to_public: 0,
+      canceled: 0,
+      by_status: [],
+      pay_plans: [],
+      partial: true,
+    };
+    const notice =
+      'No announcements opened in this window for that scope. Set an earlier opened_from, or, if the call has both series and agencies, drop one of them.';
+    expect(data).toEqual({
+      status: 'complete',
+      announcements_read: 0,
+      by_year: [
+        { year: 2025, ...none },
+        { year: 2026, ...none },
+      ],
+      pay: [],
+      pay_group_count: 0,
+      agencies: [],
+      agency_count: 0,
+      series: [],
+      series_count: 0,
+      announcements: [],
+      totalCount: 0,
+      source: SOURCE,
+      applied: { series: [SERIES_1360], opened_from: '2025-06-01', opened_to: '2026-12-22' },
+      notice,
+    });
+    const printed = plainText(result);
+    expect(printed).toContain('No announcements.');
+    expect(printed).toContain(notice);
+    expect(printed).toContain('- Announcements read: 0');
+    expect(printed).toContain(retrieved_at);
+  });
+
+  it('say how many there are of a scope that is too large', async () => {
+    archive.thin = true;
+    const opened = (positionOpenDate: string, from: number, count: number) =>
+      Array.from({ length: count }, (_, index) =>
+        sparseAnnouncement({
+          usajobsControlNumber: from + index,
+          positionOpenDate,
+          hiringAgencyCode: 'QXTB',
+          ...TIDES,
+        }),
+      );
+    archive.records = [...opened('2025-07-01', 1, 6000), ...opened('2026-02-01', 6001, 4001)];
+
+    const result = await call({ series: '1360', agencies: 'BIT', opened_from: '2025-03-01' });
+
+    const { retrieved_at, ...data } = dataOf<Data>(result);
+    const scope = { agency_code: 'QXTB', series_code: '1360' };
+    expect(data).toEqual({
+      status: 'too_broad',
+      window_counts: [
+        { ...scope, opened_from: '2025-03-01', opened_to: '2025-12-31', announcements: 6000 },
+        { ...scope, opened_from: '2026-01-01', opened_to: '2026-12-22', announcements: 4001 },
+      ],
+      announcements: [],
+      totalCount: 10_001,
+      source: SOURCE,
+      applied: {
+        series: [SERIES_1360],
+        agencies: ['QXTB Bureau of Imaginary Tides'],
+        opened_from: '2025-03-01',
+        opened_to: '2026-12-22',
+      },
+      notice:
+        "This scope holds 10,001 announcements and one search reads at most 10,000. window_counts has the exact counts. Narrow it with a series, a four-character agency code, or a shorter window; the other filters don't reduce what has to be read.",
+    });
+    const printed = plainText(result);
+    for (const value of [data.notice, retrieved_at, SOURCE, '- Status: too_broad', '10001 total']) {
+      expect(printed).toContain(value);
+    }
+    // There may be announcements, so it doesn't say that there are none.
+    expect(printed).not.toContain('No announcements.');
+    const text = result.content.map((part) => (part.type === 'text' ? part.text : '')).join('\n');
+    expect(tablesIn(text)).toEqual([
+      [
+        ['Agency', 'Series', 'From', 'To', 'Announcements'],
+        ['QXTB', '1360', '2025-03-01', '2025-12-31', '6000'],
+        ['QXTB', '1360', '2026-01-01', '2026-12-22', '4001'],
+      ],
+    ]);
+  });
+});
+
+describe('applied', () => {
+  it('has the dates a search falls back on', async () => {
+    expect((await search({ series: ['1360'] })).applied).toEqual({
+      series: [SERIES_1360],
+      ...DEFAULT_DATES,
+    });
+    // Counted from the end of the window, not from today.
+    expect((await search({ series: ['1360'], opened_to: '2021-06-30' })).applied).toMatchObject({
+      opened_from: '2018-01-01',
+      opened_to: '2021-06-30',
+    });
+    expect((await search({ series: ['1360'], opened_from: '2020-02-29' })).applied).toMatchObject({
+      opened_from: '2020-02-29',
+      opened_to: '2026-12-22',
+    });
+  });
+
+  it('has every filter as it was understood', async () => {
+    const { applied } = await search({
+      series: ['computer science', 303],
+      agencies: ['diva', 'PPB'],
+      opened_from: ' 2024-01-01 ',
+      opened_to: '2025-12-31',
+      keywords: '  moon tide ',
+      states: ['or', 'Washington DC'],
+      pay_plan: 'wg',
+      grade_min: 'WG-12',
+      grade_max: '9',
+    });
+    expect(applied).toEqual({
+      series: ['1550 Computer Science', '0303 Miscellaneous Clerk And Assistant'],
+      agencies: ['QX Department of Invented Affairs', 'ZP00 Pretend Postal Board'],
+      opened_from: '2024-01-01',
+      opened_to: '2025-12-31',
+      keywords: 'moon tide',
+      states: ['OR Oregon', 'DC District of Columbia'],
+      pay_plan: 'WG Nonsupervisory Pay Schedules - Federal Wage System',
+      grade_min: '9',
+      grade_max: '12',
+    });
+  });
+
+  it('names the pay plan that a grade was taken to be in', async () => {
+    const { applied } = await search({ series: ['1360'], grade_min: '12' });
+    expect(applied).toMatchObject({ pay_plan: 'GS', grade_min: '12' });
+  });
+});
+
+describe('inputs', () => {
+  it('count as unset when blank', async () => {
+    archive.records = listed({}, {});
+    const data = await search({
+      series: ['1360', ' '],
+      agencies: [''],
+      opened_from: '',
+      opened_to: ' ',
+      keywords: '*',
+      states: [],
+      pay_plan: '',
+      grade_min: ' ',
+      grade_max: '',
+      cursor: '',
+    });
+    expect(data).toMatchObject({ totalCount: 2 });
+    expect(data.applied).toEqual({ series: [SERIES_1360], ...DEFAULT_DATES });
+  });
+
+  it.each<[Arguments, Record<string, string[]>]>([
+    [{ series: 610 }, { series: ['0610 Nurse'] }],
+    [{ series: '610, Computer Science' }, { series: ['0610 Nurse', '1550 Computer Science'] }],
+    [{ series: '["610","1360"]' }, { series: ['0610 Nurse', SERIES_1360] }],
+    [
+      { agencies: 'BIT, HLA' },
+      { agencies: ['QXTB Bureau of Imaginary Tides', 'QXHB Harbor Lights Administration'] },
+    ],
+    [{ series: '1360', states: 'Washington, DC' }, { states: ['DC District of Columbia'] }],
+  ])('read %o as the list it means', async (input, lists) => {
+    expect((await search(input)).applied).toMatchObject(lists);
+  });
+
+  it.each<[string, Arguments, string]>([
+    ['a day that does not exist', { opened_from: '2026-02-30' }, 'opened_from'],
+    ['another form of date', { opened_to: '01/08/2027' }, 'opened_to'],
+    ['an empty page', { limit: 0 }, 'limit'],
+    ['more text than any name has', { keywords: 'x'.repeat(201) }, 'keywords'],
+    ['a cursor longer than any', { cursor: 'x'.repeat(513) }, 'cursor'],
+  ])('are refused for %s', async (_, input, field) => {
+    const error = await failed({ series: ['1360'], ...input });
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.InvalidParams,
+      data: { issues: [{ path: expect.arrayContaining([field]) }] },
+    });
+  });
+
+  it('advertise every filter as one flat object that needs nothing', () => {
+    const schema = z.toJSONSchema(searchHistoryTool.input, { io: 'input' });
+    expect(schema.type).toBe('object');
+    expect(schema.required).toBeUndefined();
+    expect(Object.keys(schema.properties ?? {}).sort()).toEqual([
+      'agencies',
+      'cursor',
+      'grade_max',
+      'grade_min',
+      'keywords',
+      'limit',
+      'opened_from',
+      'opened_to',
+      'pay_plan',
+      'series',
+      'states',
+    ]);
+  });
+});
+
+describe('the announcements', () => {
+  it('say which can still be applied for', async () => {
+    const status = (positionOpeningStatus: string | null) => ({ positionOpeningStatus });
+    archive.records = listed(
+      status('Accepting applications'),
+      status(null),
+      status('Job canceled'),
+      { ...status('Accepting applications'), positionCloseDate: '2026-12-22' },
+      { ...status('Accepting applications'), positionCloseDate: '2026-12-21' },
+    );
+    const { announcements } = await search({ series: ['1360'] });
+    expect(announcements.map(({ open_now }) => open_now)).toEqual([true, true, false, true, false]);
+  });
+
+  it('that have not opened yet can not be applied for', async () => {
+    archive.records = listed({ positionOpenDate: '2026-12-23' });
+    const { announcements } = await search({ series: ['1360'], opened_to: '2026-12-31' });
+    expect(announcements).toMatchObject([{ opens: '2026-12-23', open_now: false }]);
+    // Not in the window that ends today.
+    expect(await search({ series: ['1360'] })).toMatchObject({ announcements: [] });
+  });
+
+  it('put the places asked for first among the five a row shows', async () => {
+    const cities = ['Albany', 'Boston', 'Concord', 'Dover', 'Easton', 'Fargo'].map((city) =>
+      location(city, 'Georgia'),
+    );
+    archive.records = listed({ positionlocations: [...cities, location('Zigzag', 'Oregon')] });
+    const [row] = (await search({ series: ['1360'], states: ['OR'] })).announcements;
+    expect(row?.location_count).toBe(7);
+    expect(row?.locations).toEqual([
+      'Zigzag, Oregon',
+      'Albany, Georgia',
+      'Boston, Georgia',
+      'Concord, Georgia',
+      'Dover, Georgia',
+    ]);
+  });
+});
+
+describe('the notice', () => {
+  const separate =
+    'Army (AR), Navy (NV), and Air Force (AF) are filed as separate departments; add them to include their jobs.';
+  const early = 'Announcements before 2017 are stray records; counts are reliable from 2017 on.';
+
+  it('puts all there is to say into one, and only the first page has what is about the scope', async () => {
+    // The last has a date that is none, so it can't be read.
+    archive.records = ['2026-12-14', '2026-12-14', '2026-12-14', '2026-12-1'].map(
+      (positionOpenDate, index) =>
+        announcement({
+          usajobsControlNumber: 1 + index,
+          hiringDepartmentCode: 'DD',
+          positionOpenDate,
+        }),
+    );
+    const input = { agencies: ['DOD'], opened_from: '2016-12-31' };
+
+    const nothing = await search({ ...input, keywords: 'zebra', limit: 1001 });
+    expect(nothing.notice).toBe(
+      [
+        'limit 1001 was reduced to 1000, the most one call returns.',
+        '3 announcements were read and none passed the filters. Without keywords, 3 match.',
+        '1 record could not be read and is missing from every count here.',
+        early,
+        separate,
+      ].join(' '),
+    );
+
+    const first = await search({ ...input, limit: 1 });
+    expect(first.notice).toBe(
+      `1 record could not be read and is missing from every count here. ${early} ${separate}`,
+    );
+    const second = await search({ ...input, limit: 1, cursor: first.next_cursor });
+    expect(second).not.toHaveProperty('notice');
+    const third = await search({ ...input, limit: 1001, cursor: second.next_cursor });
+    expect(third.notice).toBe('limit 1001 was reduced to 1000, the most one call returns.');
+  });
+
+  it('about the scope comes with one that is too large as well', async () => {
+    archive.thin = true;
+    archive.records = Array.from({ length: 10_001 }, (_, index) =>
+      sparseAnnouncement({ usajobsControlNumber: 1 + index, hiringDepartmentCode: 'DD' }),
+    );
+    const { notice, status } = await search({ agencies: ['DD'], opened_from: '2016-12-31' });
+    expect(status).toBe('too_broad');
+    expect(notice?.endsWith(`has to be read. ${early} ${separate}`)).toBe(true);
+  });
+
+  it.each<Arguments>([
+    { grade_min: '10', pay_plan: 'WG', states: ['OR'] },
+    { grade_min: 'WG-10', states: ['OR'] },
+    { keywords: 'moon', grade_max: '4' },
+  ])('promises what the same call finds without the parameter: %o', async (filters) => {
+    const graded = (payScale: string, grade: string, positionTitle = 'Tide Clerk') => ({
+      ...OREGON,
+      payScale,
+      minimumGrade: grade,
+      maximumGrade: grade,
+      positionTitle,
+    });
+    archive.records = listed(
+      graded('WG', '05'),
+      graded('GS', '04'),
+      graded('GS', '12'),
+      graded('GS', '13', 'Moon Clerk'),
+      { ...graded('WG', '10'), positionlocations: [location('Savannah', 'Georgia')] },
+    );
+    const input = { series: ['1360'], ...filters };
+    const { notice = '', totalCount } = await search(input);
+    expect(totalCount).toBe(0);
+    const promised = [...notice.matchAll(/[Ww]ithout (\w+), (\d+)/g)];
+    expect(promised).not.toEqual([]);
+    for (const [phrase, param = '', count] of promised) {
+      expect(input, phrase).toHaveProperty(param);
+      const { [param]: _dropped, ...rest } = input as Arguments;
+      expect((await search(rest)).totalCount, phrase).toBe(Number(count));
+    }
+  });
+});
+
+describe('the size of a page', () => {
+  it('is 25 unless asked, and what was asked up to 1,000', async () => {
+    archive.records = listed(...Array.from({ length: 1001 }, () => ({}))).map((record, index) => ({
+      ...record,
+      usajobsControlNumber: 1 + index,
+    }));
+    expect((await search({ series: ['1360'] })).announcements).toHaveLength(25);
+
+    const most = await search({ series: ['1360'], limit: 1000 });
+    expect(most.announcements).toHaveLength(1000);
+    expect(most.totalCount).toBe(1001);
+    expect(most).toHaveProperty('next_cursor');
+    expect(most).not.toHaveProperty('notice');
+
+    const more = await search({ series: ['1360'], limit: 1001 });
+    expect(more.announcements).toHaveLength(1000);
+    expect(more.notice).toBe('limit 1001 was reduced to 1000, the most one call returns.');
+    const strict = await call({ series: ['1360'], limit: 1000 }, strictTool);
+    expect(dataOf<Data>(strict).announcements).toHaveLength(1000);
+  });
+
+  it('is refused over the cap when the server is told to', async () => {
+    expect(await failed({ series: ['1360'], limit: 1001 }, strictTool)).toMatchObject({
+      code: JsonRpcErrorCode.InvalidParams,
+      data: { issues: [{ path: ['limit'], maximum: 1000 }] },
+    });
+  });
+});
+
+describe('cursors', () => {
+  const page = (input: Arguments, cursor: string | undefined) => search({ ...input, cursor });
+
+  it('lead through every match once, whatever the page size, without the counts', async () => {
+    archive.records = listed({}, {}, { positionOpenDate: '2024-04-04' }, {}, {});
+    const input = { series: ['1360'] };
+    const first = await search({ ...input, limit: 2 });
+    const second = await page({ ...input, limit: 1 }, first.next_cursor);
+    const third = await page(input, second.next_cursor);
+
+    expect([first, second, third].map(numbersOf)).toEqual([[1000, 999], [997], [996, 998]]);
+    expect(first).toMatchObject({ announcements_read: 5, by_year: { length: 4 } });
+    for (const later of [second, third]) {
+      expect(Object.keys(later).sort()).toEqual(
+        [
+          'announcements',
+          'applied',
+          'retrieved_at',
+          'source',
+          'status',
+          'totalCount',
+          ...(later === second ? ['next_cursor'] : []),
+        ].sort(),
+      );
+      expect(later).toMatchObject({ status: 'complete', totalCount: 5, applied: first.applied });
+    }
+    expect(archive.requests).toHaveLength(1);
+  });
+
+  it('keep the dates of the first page past midnight in Washington', async () => {
+    vi.setSystemTime(Date.parse('2027-01-01T04:59:00Z'));
+    archive.records = listed({}, {}, {});
+    const input = { series: ['1360'], limit: 1 };
+    const first = await search(input);
+    expect(first.applied).toMatchObject({ opened_from: '2023-01-01', opened_to: '2026-12-31' });
+
+    vi.setSystemTime(Date.parse('2027-01-01T05:01:00Z'));
+    const second = await page(input, first.next_cursor);
+    const third = await page(input, second.next_cursor);
+
+    expect([second, third].map(numbersOf)).toEqual([[999], [998]]);
+    expect(third.applied).toEqual(first.applied);
+    expect(archive.requests).toHaveLength(1);
+    // Without one, the window moves on, and with the year its start does too.
+    expect((await search(input)).applied).toMatchObject({
+      opened_from: '2024-01-01',
+      opened_to: '2027-01-01',
+    });
+  });
+
+  it('go on in the right place after the pages were read again', async () => {
+    const records = listed({}, {}, {}, {});
+    archive.records = records;
+    const input = { series: ['1360'], limit: 2 };
+    const first = await search(input);
+    expect(numbersOf(first)).toEqual([1000, 999]);
+
+    // The last row of the page is gone, and a new one is on top.
+    vi.setSystemTime(Date.now() + HOUR + MINUTE);
+    archive.records = [
+      ...records.filter(({ usajobsControlNumber }) => usajobsControlNumber !== 999),
+      ...listed({ usajobsControlNumber: 2000 }),
+    ];
+    const second = await page(input, first.next_cursor);
+
+    expect(archive.requests).toHaveLength(2);
+    expect(numbersOf(second)).toEqual([998, 997]);
+    expect(second.totalCount).toBe(4);
+    expect(second.retrieved_at > first.retrieved_at).toBe(true);
+  });
+
+  it('past the last row bring an empty page that says so', async () => {
+    const records = listed({}, {});
+    archive.records = records;
+    const input = { series: ['1360'], limit: 1 };
+    const { next_cursor: cursor } = await search(input);
+    vi.setSystemTime(Date.now() + HOUR + MINUTE);
+    archive.records = records.slice(0, 1);
+
+    const { announcements, notice, totalCount, ...rest } = await page(input, cursor);
+    expect(announcements).toEqual([]);
+    expect(totalCount).toBe(1);
+    expect(notice).toBe('This cursor is past the last match.');
+    expect(rest).not.toHaveProperty('by_year');
+    expect(rest).not.toHaveProperty('next_cursor');
+  });
+
+  it('hold for the same filters in other words and another order', async () => {
+    archive.records = [1, 2, 3].map((usajobsControlNumber) =>
+      announcement({ usajobsControlNumber, ...inSeries('1360', '0610') }),
+    );
+    const { next_cursor: cursor } = await search({
+      series: ['1360', 'Nurse'],
+      agencies: ['QX', 'BIT'],
+      states: ['OR', 'WA'],
+      grade_min: '9',
+      limit: 1,
+    });
+    const next = await search({
+      series: '610, Oceanography',
+      agencies: 'Bureau of Imaginary Tides, DIVA',
+      states: 'Washington, Oregon',
+      pay_plan: 'gs',
+      grade_min: '9',
+      limit: 5,
+      cursor,
+    });
+    expect(numbersOf(next)).toEqual([2, 1]);
+  });
+
+  it.each<[string, Arguments]>([
+    ['another series', { series: ['0303'] }],
+    ['an agency', { agencies: ['BIT'] }],
+    ['keywords', { keywords: 'tide' }],
+    ['a state', { states: ['OR'] }],
+    ['a grade', { grade_max: '15' }],
+    // The dates the cursor has, but typed this time.
+    ['its first day', { opened_from: '2023-01-01' }],
+    ['its last day', { opened_to: '2026-12-22' }],
+  ])('do not carry over to a call with %s', async (_, input) => {
+    archive.records = listed({}, {});
+    const { next_cursor: cursor } = await search({ series: ['1360'], limit: 1 });
+    expect(await failed({ series: ['1360'], ...input, cursor })).toMatchObject({
+      message: 'This cursor was made by a different query.',
+      data: { reason: 'invalid_cursor' },
+    });
+  });
+
+  it('do not carry over from a search of openings', async () => {
+    archive.records = listed(openTo('The public'), openTo('The public'));
+    const input = { series: ['1360'] };
+    const openings = await settle(runToolContract(searchOpeningsTool, { ...input, limit: 1 }));
+    if (openings.status === 'rejected') throw openings.reason;
+    const { next_cursor: cursor } = dataOf<{ next_cursor: string }>(openings.value);
+    expect(cursor).toBeTypeOf('string');
+    expect(await failed({ ...input, cursor })).toMatchObject({
+      message: 'This cursor was made by a different query.',
+    });
+  });
+});
+
+describe('errors', () => {
+  /** The calls that are wrong in themselves. Those of a slow or failing USAJOBS have a file of their own. */
+  const cases: [reason: string, input: Arguments, message: string | RegExp][] = [
+    ['scope_required', {}, 'A history search needs a series or an agency.'],
+    ['scope_required', { series: [' '], agencies: '', keywords: 'tide' }, /needs a series or/],
+    [
+      'too_many_scopes',
+      { series: ['1360', '0610', '0303'], agencies: ['BIT', 'HLA'] },
+      'The series and agencies make 6 combinations, and one call reads at most 5.',
+    ],
+    [
+      'too_many_scopes',
+      { agencies: ['BIT', 'HLA', 'PPB', 'KSB', 'AR', 'NV'] },
+      /make 6 combinations/,
+    ],
+    [
+      'invalid_date_range',
+      { series: ['1360'], opened_from: '2025-02-02', opened_to: '2025-02-01' },
+      'opened_from (2025-02-02) is after opened_to (2025-02-01).',
+    ],
+    [
+      // The one date given is fine by itself.
+      'invalid_date_range',
+      { series: ['1360'], opened_from: '2026-12-23' },
+      'opened_from (2026-12-23) is after opened_to (2026-12-22).',
+    ],
+    [
+      'unknown_agency',
+      { agencies: ['BIT', 'OII'] },
+      '"OII" names 2 agencies: QXIG Office of Invented Inspections (Department of Invented Affairs); ZPIG Office of Invented Inspections (Pretend Postal Board).',
+    ],
+    ['unknown_agency', { agencies: ['Ministry of Tides'] }, /^No agency matches "Ministry of T/],
+    ['unknown_series', { series: ['zebra'] }, 'No series matches "zebra".'],
+    ['unknown_pay_plan', { series: ['1360'], pay_plan: 'wage' }, /^No pay plan matches "wage"/],
+    [
+      'mixed_pay_plans',
+      { series: ['1360'], pay_plan: 'GS', grade_min: 'WG-10' },
+      'This call names more than one pay plan: GS, WG. Grades compare only within one.',
+    ],
+    [
+      'unknown_state',
+      { series: ['1360'], states: ['OR', 'Ontario'] },
+      /^No state matches "Ontario"/,
+    ],
+    ['invalid_cursor', { series: ['1360'], cursor: 'abc' }, 'This cursor cannot be read.'],
+  ];
+  const declared = searchHistoryTool.errors ?? [];
+
+  it.each(cases)('%s: %o', async (reason, input, message) => {
+    const contract = declared.find((one) => one.reason === reason);
+
+    const error = await failed(input);
+
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.ValidationError,
+      data: { reason, retryable: false, recovery: { hint: contract?.recovery } },
+    });
+    expect(error.message).toMatch(message);
+    expect(archive.requests).toEqual([]);
+  });
+
+  it('are all raised, here or by a slow or failing USAJOBS', () => {
+    const elsewhere = ['history_incomplete', 'upstream_unavailable'];
+    const raised = new Set([...cases.map(([reason]) => reason), ...elsewhere]);
+    expect([...raised].sort()).toEqual(declared.map(({ reason }) => reason).sort());
+  });
+
+  it.each([
+    ['OT', 'Other Agencies and Independent Organizations'],
+    ['LL', 'Invented Legislative Offices'],
+    ['EOP', 'Invented Executive Offices'],
+  ])('offer the members of the group %s, by its code and its name', async (Code, name) => {
+    const agency = (own: string, Value: string, ParentCode = '') =>
+      code({ Code: own, Value, ParentCode });
+    codeLists.instead = (list) =>
+      list === 'agencysubelements'
+        ? json(
+            codeListBody([
+              ...AGENCIES,
+              agency('LL', 'Invented Legislative Offices'),
+              agency('EOP', 'Invented Executive Offices'),
+              agency('ZZ01', 'First Member', Code),
+              agency('ZZ02', 'Second Member', Code),
+              { ...agency('ZZ03', 'Retired Member', Code), IsDisabled: 'Yes' },
+            ]),
+          )
+        : undefined;
+    for (const typed of [Code, name]) {
+      const { data, message } = await failed({ agencies: ['BIT', typed] });
+      expect(data).toMatchObject({ reason: 'unknown_agency', input: typed });
+      expect(data.candidates).toEqual(
+        expect.arrayContaining([
+          { code: 'ZZ01', label: 'First Member' },
+          { code: 'ZZ02', label: 'Second Member' },
+        ]),
+      );
+      expect(message).toContain('ZZ01 First Member; ZZ02 Second Member');
+      expect(message).not.toContain('Retired');
+    }
+    expect(archive.requests).toEqual([]);
+  });
+
+  it('come before any list is read when no scope is given', async () => {
+    expect(await failed({ states: ['OR'], grade_min: 'WG-1' })).toMatchObject({
+      data: { reason: 'scope_required' },
+    });
+    expect(codeLists.requests).toEqual([]);
+  });
+
+  it('do not meet five combinations, or a window of one day', async () => {
+    archive.records = ['2026-12-13', '2026-12-14', '2026-12-15'].flatMap((positionOpenDate) =>
+      listed({ positionOpenDate, usajobsControlNumber: Number(positionOpenDate.slice(-2)) }),
+    );
+    const data = await search({
+      series: ['1360', '0610', '0303', '1550', '2210'],
+      agencies: ['DIVA'],
+      opened_from: '2026-12-14',
+      opened_to: '2026-12-14',
+    });
+    expect(archive.requests).toHaveLength(5);
+    expect(numbersOf(data)).toEqual([14]);
+  });
+
+  it('count a combination once, under whatever names it comes', async () => {
+    const { applied } = await search({
+      series: ['1360', 'oceanography', '610', 'Nurse', '0303'],
+      agencies: ['BIT', 'QXTB', 'Bureau of Imaginary Tides'],
+    });
+    expect(applied.agencies).toEqual(['QXTB Bureau of Imaginary Tides']);
+    expect(archive.requests.map(({ query }) => query.PositionSeries).sort()).toEqual([
+      '0303',
+      '0610',
+      '1360',
+    ]);
+  });
+});

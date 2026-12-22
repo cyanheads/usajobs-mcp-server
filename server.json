@@ -21,6 +21,34 @@
           "format": "string",
           "isRequired": false,
           "default": "info"
+        },
+        {
+          "name": "USAJOBS_CLAMP_LIMITS",
+          "description": "Serve a 'limit' above a tool's cap at the cap, with a notice. Set to false to reject it instead.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "true"
+        },
+        {
+          "name": "USAJOBS_CACHE_DIR",
+          "description": "Directory for the saved copy of open announcements, as an absolute path. Defaults to the user's cache directory.",
+          "format": "filepath",
+          "isRequired": false
+        },
+        {
+          "name": "CANVAS_PROVIDER_TYPE",
+          "description": "SQL engine for the results of history searches: 'duckdb', or 'none' to turn SQL and its tools off.",
+          "format": "string",
+          "isRequired": false,
+          "default": "duckdb",
+          "choices": ["duckdb", "none"]
+        },
+        {
+          "name": "USAJOBS_DATAFRAME_DROP_ENABLED",
+          "description": "Offer the usajobs_dataframe_drop tool, which drops staged SQL tables before they expire.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "false"
         }
       ],
       "transport": {
@@ -74,6 +102,34 @@
           "format": "string",
           "isRequired": false,
           "default": "info"
+        },
+        {
+          "name": "USAJOBS_CLAMP_LIMITS",
+          "description": "Serve a 'limit' above a tool's cap at the cap, with a notice. Set to false to reject it instead.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "true"
+        },
+        {
+          "name": "USAJOBS_CACHE_DIR",
+          "description": "Directory for the saved copy of open announcements, as an absolute path. Defaults to the user's cache directory. In a container, put a volume there to keep the copy across restarts.",
+          "format": "filepath",
+          "isRequired": false
+        },
+        {
+          "name": "CANVAS_PROVIDER_TYPE",
+          "description": "SQL engine for the results of history searches: 'duckdb', or 'none' to turn SQL and its tools off.",
+          "format": "string",
+          "isRequired": false,
+          "default": "duckdb",
+          "choices": ["duckdb", "none"]
+        },
+        {
+          "name": "USAJOBS_DATAFRAME_DROP_ENABLED",
+          "description": "Offer the usajobs_dataframe_drop tool, which drops staged SQL tables before they expire.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "false"
         }
       ],
       "transport": {

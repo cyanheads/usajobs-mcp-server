@@ -1,0 +1,757 @@
+/**
+ * @fileoverview Tests for `usajobs_search_openings` with a listing at hand: both surfaces of a
+ * result, how inputs are read, what is said about the filters, pages, and every way a call can
+ * be wrong.
+ * @module tests/tools/search-openings.tool.test
+ */
+
+import { z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  buildSearchOpeningsTool,
+  searchOpeningsTool,
+} from '@/mcp-server/tools/definitions/search-openings.tool.js';
+import { inSeries, location, openTo } from '../helpers/announcements.js';
+import { HOUR, NOON } from '../helpers/openings.js';
+import { useServices } from '../helpers/services.js';
+import { dataOf, errorIn, leavesOf, plainText } from '../helpers/tool-result.js';
+import { text } from '../helpers/upstream.js';
+import {
+  type AnnouncementRecord,
+  announcement,
+  sparseAnnouncement,
+} from '../helpers/usajobs-records.js';
+
+const { archive, codeLists, finishLoading, hold, settle } = useServices();
+
+const strictTool = buildSearchOpeningsTool({ clampLimits: false });
+
+type Data = z.infer<typeof searchOpeningsTool.output> & {
+  applied: Record<string, unknown>;
+  as_of: string;
+  notice?: string;
+  source: string;
+  totalCount: number;
+};
+
+/** The arguments as a client sends them, whatever their form. */
+type Arguments = Record<string, unknown>;
+
+async function call(input: Arguments, tool = searchOpeningsTool) {
+  const result = await settle(runToolContract(tool, input as z.input<typeof tool.input>));
+  if (result.status === 'rejected') throw result.reason;
+  return result.value;
+}
+const search = async (input: Arguments = {}) => dataOf<Data>(await call(input));
+const failed = async (input: Arguments, tool = searchOpeningsTool) =>
+  errorIn(await call(input, tool));
+
+const numbersOf = ({ announcements }: Data) =>
+  announcements.map(({ control_number }) => Number(control_number));
+
+const PUBLIC = openTo('The public');
+const VETERANS = openTo('Veterans');
+const INTERNAL = openTo('Internal to an agency');
+
+/** Records numbered from 1, the first posted last, so that they come back in this order. */
+const listed = (...records: Partial<AnnouncementRecord>[]) =>
+  records.map((record, index) =>
+    sparseAnnouncement({ usajobsControlNumber: 1000 - index, ...PUBLIC, ...record }),
+  );
+const at = (index: number) => 1000 - index;
+
+const SOURCE =
+  'USAJOBS (https://www.usajobs.gov), US Office of Personnel Management. Unofficial service, not endorsed by OPM.';
+
+describe('both surfaces', () => {
+  /** How the text prints a value. */
+  const shown = (path: string, value: unknown) => {
+    if (typeof value === 'boolean') return value ? 'yes' : 'no';
+    if (typeof value !== 'number' || !/^announcements.*salary/.test(path)) return String(value);
+    return `$${value.toLocaleString('en-US')}`;
+  };
+
+  it('carry the same data, with every field in use', async () => {
+    const oregon = { positionlocations: [location('Astoria', 'Oregon')] };
+    const negotiable = { positionlocations: [location('Location Negotiable', null)] };
+    const fits = { payScale: 'GS', maximumSalary: 99_000, salaryType: 'Per Year' };
+    await hold([
+      announcement({
+        usajobsControlNumber: 910000001,
+        positionTitle: 'Tide *Clerk* [senior] | <b>A&B</b> `x` _y_',
+        positionCloseDate: '2027-01-02',
+        salaryType: 'Per Hour',
+        minimumSalary: 41,
+        maximumSalary: 52,
+        supervisoryStatus: 'Y',
+        ...openTo('The public', 'Moon | walkers'),
+      }),
+      announcement({ usajobsControlNumber: 910000002, ...VETERANS }),
+      announcement({ usajobsControlNumber: 910000003 }),
+      announcement({ usajobsControlNumber: 910000004, ...negotiable }),
+      announcement({ usajobsControlNumber: 910000005, ...oregon, ...fits, payScale: 'WG' }),
+      announcement({ usajobsControlNumber: 910000006, ...oregon, ...fits, salaryType: 'Per Day' }),
+      announcement({ usajobsControlNumber: 910000007, ...oregon, hiringAgencyCode: null }),
+    ]);
+
+    const result = await call({
+      keywords: 'tide',
+      agencies: ['BIT'],
+      states: ['OR'],
+      grade_min: '9',
+      salary_min: 50_000,
+      hiring_paths: ['graduates'],
+      limit: 1,
+      sort: 'closing_soon',
+    });
+
+    const data = dataOf<Data>(result);
+    expect(data).toMatchObject({
+      totalCount: 2,
+      as_of: '2026-12-22T17:00:00.000Z',
+      source: SOURCE,
+      limited_to_others: { count: 1, by_path: [{ code: 'vet', count: 1 }] },
+      could_not_compare: { agency: 1, location: 1, grade: 1, salary: 1 },
+    });
+    // Nothing the tool can return is missing here, so nothing escapes the comparison below.
+    const paths = new Set(leavesOf(data).map(([path]) => path));
+    const { announcements, ...others } = searchOpeningsTool.output.shape;
+    for (const field of Object.keys(others)) expect(data).toHaveProperty(field);
+    for (const field of Object.keys(announcements.element.shape)) {
+      expect(
+        [...paths].filter((path) => path.startsWith(`announcements[].${field}`)),
+        field,
+      ).not.toEqual([]);
+    }
+    expect(paths).toContain('announcements[].series[].name');
+    expect(paths).toContain('notice');
+
+    const printed = plainText(result);
+    for (const [path, value] of leavesOf(data)) {
+      expect(printed, path).toContain(shown(path, value));
+    }
+    // Small numbers turn up anywhere, so these are read with their labels.
+    expect(printed).toContain('- Limited to other groups: 1 (vet 1)');
+    expect(printed).toMatch(
+      /- Could not compare: (?:(?:agency|location|grade|salary) 1(?:; |$)){4}/m,
+    );
+    expect(printed).toContain(
+      '- Related series: 0303 Miscellaneous Clerk And Assistant (matches 2, openings without keywords 2); 1360 Oceanography (matches 2, openings without keywords 2)',
+    );
+    expect(printed).toContain('**2 total**');
+  });
+
+  it('carry the same data for the sparsest row, and call an absent field absent', async () => {
+    await hold(listed({ hiringpaths: null }));
+    const result = await call({ hiring_paths: 'any' });
+    const data = dataOf<Data>(result);
+
+    expect(data.announcements).toEqual([
+      {
+        control_number: '1000',
+        title: 'Tide Table Clerk',
+        url: 'https://www.usajobs.gov/job/1000',
+        agency: 'Department of Invented Affairs',
+        department: 'Department of Invented Affairs',
+        department_code: 'QX',
+        series: [],
+        open_to: [],
+        matched_paths: [],
+        locations: [],
+        location_count: 0,
+        remote: false,
+        opens: '2026-12-14',
+        closes: '2027-01-08',
+      },
+    ]);
+    const printed = plainText(result);
+    for (const [path, value] of leavesOf(data)) {
+      expect(printed, path).toContain(shown(path, value));
+    }
+    expect(printed).not.toMatch(/undefined|null|NaN/);
+  });
+
+  it('say what an empty result is about', async () => {
+    await hold(listed({}, VETERANS));
+    const result = await call({ keywords: 'zebra' });
+
+    expect(dataOf<Data>(result)).toEqual({
+      announcements: [],
+      limited_to_others: { count: 0, by_path: [] },
+      totalCount: 0,
+      as_of: '2026-12-22T17:00:00.000Z',
+      source: SOURCE,
+      applied: { hiring_paths: ['public'], keywords: 'zebra', sort: 'newest' },
+      notice: 'Nothing matched. Without keywords, 1 matches.',
+    });
+    const printed = plainText(result);
+    expect(printed).toContain('No announcements.');
+    expect(printed).toContain('Limited to other groups: 0');
+    expect(printed).toContain('Nothing matched. Without keywords, 1 matches.');
+    expect(printed).toContain('keywords: zebra');
+    expect(printed).toContain('2026-12-22T17:00:00.000Z');
+  });
+
+  it('say the same of a page under the cap', async () => {
+    await hold(listed({}, {}, {}));
+    const data = await search({ limit: 5 });
+    expect(data).toMatchObject({
+      totalCount: 3,
+      source: SOURCE,
+      as_of: '2026-12-22T17:00:00.000Z',
+    });
+    expect(numbersOf(data)).toEqual([at(0), at(1), at(2)]);
+    expect(data).not.toHaveProperty('next_cursor');
+    expect(data).not.toHaveProperty('notice');
+  });
+});
+
+describe('applied', () => {
+  it('has the group and the order when nothing was asked for', async () => {
+    await hold(listed({}));
+    expect((await search()).applied).toEqual({ hiring_paths: ['public'], sort: 'newest' });
+  });
+
+  it('has every filter as it was understood', async () => {
+    await hold(listed({}));
+    const { applied } = await search({
+      hiring_paths: ['Veterans', 'Military spouse'],
+      current_agency: 'Bureau of Imaginary Tides',
+      keywords: '  moon tide ',
+      series: ['computer science', 303],
+      agencies: ['diva', 'PPB'],
+      states: ['or', 'Washington DC'],
+      city: 'Astoria',
+      country: 'USA',
+      remote: true,
+      pay_plan: 'wg',
+      grade_min: 'WG-12',
+      grade_max: '9',
+      salary_min: 0,
+      appointment_types: ['Temporary promotion'],
+      work_schedules: ['full time'],
+      clearances: ['Q Access Authorization', 'top_secret'],
+      opened_since: '2026-12-01',
+      closes_by: '2027-02-01',
+      sort: 'Closing soon',
+    });
+    expect(applied).toEqual({
+      hiring_paths: ['public', 'vet', 'mspouse'],
+      current_agency: 'QXTB Bureau of Imaginary Tides',
+      keywords: 'moon tide',
+      series: ['1550 Computer Science', '0303 Miscellaneous Clerk And Assistant'],
+      agencies: ['QX Department of Invented Affairs', 'ZP00 Pretend Postal Board'],
+      states: ['OR Oregon', 'DC District of Columbia'],
+      city: 'Astoria',
+      country: 'USA',
+      remote: true,
+      pay_plan: 'WG Nonsupervisory Pay Schedules - Federal Wage System',
+      grade_min: '9',
+      grade_max: '12',
+      salary_min: 0,
+      appointment_types: ['temporary-promotion'],
+      work_schedules: ['full-time'],
+      clearances: ['q', 'top-secret'],
+      opened_since: '2026-12-01',
+      closes_by: '2027-02-01',
+      sort: 'closing_soon',
+    });
+  });
+
+  it('names the pay plan that a grade was taken to be in', async () => {
+    await hold(listed({}));
+    expect((await search({ grade_min: '012' })).applied).toMatchObject({
+      pay_plan: 'GS',
+      grade_min: '012',
+    });
+    expect((await search({ grade_max: 'WG-10' })).applied).toMatchObject({
+      pay_plan: 'WG Nonsupervisory Pay Schedules - Federal Wage System',
+      grade_max: '10',
+    });
+    expect((await search({ states: 'OR' })).applied).not.toHaveProperty('pay_plan');
+  });
+
+  it.each<[Arguments, string[] | undefined]>([
+    [{ hiring_paths: ['vet'] }, ['public', 'vet']],
+    [{ hiring_paths: ['public'] }, ['public']],
+    [{ hiring_paths: ['vet', 'any'] }, ['any']],
+    [{ hiring_paths: ['vet'], targeted_only: true }, ['vet']],
+    [{ hiring_paths: ['public', 'vet'], targeted_only: true }, ['vet']],
+    [{ hiring_paths: ['any'], targeted_only: true }, ['any']],
+    [{ current_agency: 'BIT', targeted_only: true }, undefined],
+    [{ current_agency: 'BIT' }, ['public']],
+  ])('lists the groups of %o', async (input, groups) => {
+    await hold(listed({}));
+    const { applied } = await search(input);
+    expect(applied.hiring_paths).toEqual(groups);
+    expect(applied.targeted_only).toBe(input.targeted_only);
+  });
+});
+
+describe('inputs', () => {
+  it('count as unset when blank', async () => {
+    await hold(listed({}, {}));
+    const data = await search({
+      hiring_paths: '',
+      current_agency: ' ',
+      keywords: '*',
+      series: [],
+      agencies: ['', ' '],
+      states: '  ',
+      city: '-',
+      country: '',
+      pay_plan: '',
+      grade_min: ' ',
+      grade_max: '',
+      appointment_types: [''],
+      work_schedules: '',
+      clearances: null,
+      opened_since: '',
+      closes_by: ' ',
+      sort: '',
+      cursor: '',
+    });
+    expect(data).toMatchObject({ totalCount: 2 });
+    expect(data.applied).toEqual({ hiring_paths: ['public'], sort: 'newest' });
+  });
+
+  it.each<[Arguments, Record<string, string[]>]>([
+    [{ hiring_paths: 'VET' }, { hiring_paths: ['public', 'vet'] }],
+    [{ hiring_paths: 'Veterans, students' }, { hiring_paths: ['public', 'vet', 'student'] }],
+    [
+      { hiring_paths: 'Career transition (CTAP, ICTAP, RPL)' },
+      { hiring_paths: ['public', 'fed-transition'] },
+    ],
+    [{ hiring_paths: '["vet","ses"]' }, { hiring_paths: ['public', 'vet', 'ses'] }],
+    [{ series: 610 }, { series: ['0610 Nurse'] }],
+    [{ series: '610, Computer Science' }, { series: ['0610 Nurse', '1550 Computer Science'] }],
+    [{ series: ['610', '0610', 'nurse'] }, { series: ['0610 Nurse'] }],
+    [
+      { agencies: 'BIT, HLA' },
+      { agencies: ['QXTB Bureau of Imaginary Tides', 'QXHB Harbor Lights Administration'] },
+    ],
+    [{ states: 'OR' }, { states: ['OR Oregon'] }],
+    [{ states: 'Oregon, GA' }, { states: ['OR Oregon', 'GA Georgia'] }],
+    [{ states: 'Washington, DC' }, { states: ['DC District of Columbia'] }],
+    [{ appointment_types: 'Term, detail' }, { appointment_types: ['term', 'detail'] }],
+    [{ work_schedules: 'Part Time' }, { work_schedules: ['part-time'] }],
+    [{ clearances: 'SCI,secret' }, { clearances: ['sci', 'secret'] }],
+  ])('read %o as the list it means', async (input, lists) => {
+    await hold(listed({}));
+    expect((await search(input)).applied).toMatchObject(lists);
+  });
+
+  it.each<[string, Arguments, string]>([
+    ['the internal path', { hiring_paths: ['fed-internal-search'] }, 'hiring_paths'],
+    ['the internal path by its label', { hiring_paths: 'Internal to an agency' }, 'hiring_paths'],
+    ['custom announcements', { hiring_paths: ['custom'] }, 'hiring_paths'],
+    ['an unfamiliar group', { hiring_paths: ['vet', 'astronauts'] }, 'hiring_paths'],
+    ['an unfamiliar order', { sort: 'oldest' }, 'sort'],
+    ['a day that does not exist', { opened_since: '2026-02-30' }, 'opened_since'],
+    ['another form of date', { closes_by: '01/08/2027' }, 'closes_by'],
+    ['pay below nothing', { salary_min: -1 }, 'salary_min'],
+    ['an empty page', { limit: 0 }, 'limit'],
+    ['half a row', { limit: 1.5 }, 'limit'],
+    ['more text than any name has', { city: 'x'.repeat(201) }, 'city'],
+    ['a cursor longer than any', { cursor: 'x'.repeat(513) }, 'cursor'],
+  ])('are refused for %s', async (_, input, field) => {
+    const error = await failed(input);
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.InvalidParams,
+      data: { issues: [{ path: expect.arrayContaining([field]) }] },
+    });
+    expect(error.message).toContain(field);
+  });
+
+  it('offer the groups that can be asked for when one can not', async () => {
+    const { message } = await failed({ hiring_paths: ['fed-internal-search'] });
+    for (const group of ['public', 'vet', 'fed-competitive', 'special-authorities', 'any']) {
+      expect(message).toContain(`"${group}"`);
+    }
+    expect(message).not.toContain('"fed-internal-search"');
+    expect(message).not.toContain('"custom"');
+  });
+
+  it('advertise every filter as one flat object that needs nothing', () => {
+    const schema = z.toJSONSchema(searchOpeningsTool.input, { io: 'input' });
+    expect(schema.type).toBe('object');
+    expect(schema.required).toBeUndefined();
+    expect(schema.properties?.hiring_paths).toMatchObject({ type: 'array' });
+    expect(schema.properties?.sort).toMatchObject({
+      enum: ['newest', 'closing_soon', 'salary'],
+      default: 'newest',
+    });
+  });
+});
+
+describe('matching', () => {
+  it("adds jobs internal to the applicant's department, filed under its 00 or not", async () => {
+    await hold(
+      listed(
+        { ...INTERNAL, hiringAgencyCode: 'ZP01', hiringDepartmentCode: 'ZP' },
+        { ...INTERNAL, hiringAgencyCode: 'QXTB' },
+        { ...INTERNAL, hiringAgencyCode: 'QX00' },
+        { ...INTERNAL, hiringAgencyCode: null },
+      ),
+    );
+    expect(numbersOf(await search({ current_agency: 'PPB' }))).toEqual([at(0)]);
+    expect(numbersOf(await search({ current_agency: 'QX00' }))).toEqual([at(2)]);
+    expect(numbersOf(await search({ current_agency: 'DIVA' }))).toEqual([at(1), at(2), at(3)]);
+    expect(await search()).toMatchObject({
+      totalCount: 0,
+      limited_to_others: { count: 4, by_path: [{ code: 'fed-internal-search', count: 4 }] },
+    });
+  });
+
+  it('finds the members of a group of agencies by its name', async () => {
+    const grouped = { hiringDepartmentName: 'Other Agencies and Independent Organizations' };
+    await hold(
+      listed({ ...grouped, hiringDepartmentCode: 'KS', hiringAgencyCode: 'KS00' }, grouped, {}),
+    );
+    expect(numbersOf(await search({ agencies: ['OT'] }))).toEqual([at(0), at(1)]);
+    expect(numbersOf(await search({ agencies: ['KSB'] }))).toEqual([at(0)]);
+  });
+
+  it('puts the places asked for first among the five a row shows', async () => {
+    const cities = ['Albany', 'Boston', 'Concord', 'Dover', 'Easton', 'Fargo'].map((city) =>
+      location(city, 'Georgia'),
+    );
+    await hold(listed({ positionlocations: [...cities, location('Zigzag', 'Oregon')] }));
+    const [row] = (await search({ states: ['OR'] })).announcements;
+    expect(row).toMatchObject({
+      location_count: 7,
+      locations: [
+        'Zigzag, Oregon',
+        'Albany, Georgia',
+        'Boston, Georgia',
+        'Concord, Georgia',
+        'Dover, Georgia',
+      ],
+    });
+    const [unfiltered] = (await search()).announcements;
+    expect(unfiltered?.locations[0]).toBe('Albany, Georgia');
+    expect(unfiltered?.locations).toHaveLength(5);
+  });
+
+  it('knows series and agencies by names that no record has', async () => {
+    await hold(listed(inSeries('1360'), { hiringAgencyCode: 'QXHB' }, {}));
+    expect(numbersOf(await search({ keywords: 'oceanography' }))).toEqual([at(0)]);
+    expect(numbersOf(await search({ keywords: 'hla' }))).toEqual([at(1)]);
+    const { announcements } = await search({ keywords: 'lights' });
+    expect(announcements).toMatchObject([
+      { agency: 'Harbor Lights Administration', agency_code: 'QXHB' },
+    ]);
+  });
+});
+
+describe('the notice', () => {
+  it('explains Defense, for an agency searched and for an employer', async () => {
+    await hold(listed({}));
+    const separate = 'Army (AR), Navy (NV), and Air Force (AF) are filed as separate departments; ';
+    expect((await search({ agencies: ['DOD'] })).notice).toContain(
+      `${separate}add them to include their jobs.`,
+    );
+    expect((await search({ agencies: ['DD', 'AR', 'NV'] })).notice).toContain(
+      'Air Force (AF) is filed as a separate department; add it to include its jobs.',
+    );
+    expect((await search({ agencies: ['DD', 'AR', 'NV', 'AF'] })).notice).not.toContain('separate');
+    expect((await search({ current_agency: 'DOD' })).notice).toBe(
+      `${separate}for an employee of one of them, pass that one as current_agency.`,
+    );
+  });
+
+  it.each<Arguments>([
+    { grade_min: '10', pay_plan: 'WG', states: ['OR'] },
+    { grade_min: 'WG-10', states: ['OR'] },
+    { grade_min: '9', grade_max: '8', states: ['OR'] },
+  ])('promises what the same call finds without the parameter: %o', async (input) => {
+    const oregon = { positionlocations: [location('Astoria', 'Oregon')] };
+    const graded = (payScale: string, grade: string) => ({
+      ...oregon,
+      payScale,
+      minimumGrade: grade,
+      maximumGrade: grade,
+    });
+    await hold(
+      listed(
+        graded('WG', '05'),
+        graded('WG', '06'),
+        graded('GS', '05'),
+        graded('GS', '12'),
+        graded('GS', '13'),
+        graded('GS', '14'),
+      ),
+    );
+    const { notice = '', totalCount } = await search(input);
+    expect(totalCount).toBe(0);
+    const promised = [...notice.matchAll(/[Ww]ithout (\w+), (\d+)/g)];
+    expect(promised).not.toEqual([]);
+    for (const [phrase, param = '', count] of promised) {
+      expect(input, phrase).toHaveProperty(param);
+      const { [param]: _dropped, ...rest } = input;
+      expect((await search(rest)).totalCount, phrase).toBe(Number(count));
+    }
+  });
+
+  it('says how few jobs are limited to graduates, to those who ask for them', async () => {
+    await hold(listed({}));
+    expect((await search({ hiring_paths: ['Recent graduates'] })).notice).toBe(
+      "Few announcements are limited to recent graduates. Public jobs at GS-5 and GS-7 are OPM's general range for a college degree.",
+    );
+    expect(await search({ hiring_paths: ['any'] })).not.toHaveProperty('notice');
+  });
+
+  it('puts all there is to say into one', async () => {
+    await hold(listed({}));
+    const { notice } = await search({
+      agencies: ['DD'],
+      hiring_paths: ['graduates'],
+      limit: 1001,
+    });
+    expect(notice).toBe(
+      [
+        'limit 1001 was reduced to 1000, the most one call returns.',
+        'Nothing matched. Without agencies, 1 matches.',
+        'Army (AR), Navy (NV), and Air Force (AF) are filed as separate departments; add them to include their jobs.',
+        "Few announcements are limited to recent graduates. Public jobs at GS-5 and GS-7 are OPM's general range for a college degree.",
+      ].join(' '),
+    );
+  });
+
+  it('tells the age of a listing over six hours old, and that a newer one is coming', async () => {
+    await hold(listed({}));
+    vi.setSystemTime(NOON + 6 * HOUR);
+    archive.latency = () => 5000;
+    expect(await search()).not.toHaveProperty('notice');
+
+    vi.setSystemTime(NOON + 6 * HOUR + 1);
+    expect((await search()).notice).toBe(
+      'This listing is 6 hours old (2026-12-22T17:00:00.000Z): jobs posted since are missing and some may have closed. usajobs_get_announcement has the current status of any one job. A refresh is running; repeat the search in a few minutes for the current listing.',
+    );
+    await finishLoading();
+    expect(await search()).not.toHaveProperty('notice');
+  });
+
+  it('does not promise a newer listing when the last try for one failed', async () => {
+    await hold(listed({}));
+    archive.instead = () => text('No', { status: 400 });
+    vi.setSystemTime(NOON + 23 * HOUR + 1);
+    await search();
+    await finishLoading();
+    expect((await search()).notice).toBe(
+      'This listing is 23 hours old (2026-12-22T17:00:00.000Z): jobs posted since are missing and some may have closed. usajobs_get_announcement has the current status of any one job.',
+    );
+  });
+});
+
+describe('the size of a page', () => {
+  it('is 25 unless asked, and what was asked up to 1,000', async () => {
+    await hold(
+      Array.from({ length: 1001 }, (_, index) =>
+        sparseAnnouncement({ usajobsControlNumber: 1 + index, ...PUBLIC }),
+      ),
+    );
+    expect((await search()).announcements).toHaveLength(25);
+
+    const most = await search({ limit: 1000 });
+    expect(most.announcements).toHaveLength(1000);
+    expect(most.totalCount).toBe(1001);
+    expect(most).toHaveProperty('next_cursor');
+    expect(most).not.toHaveProperty('notice');
+
+    const more = await search({ limit: 1001 });
+    expect(more.announcements).toHaveLength(1000);
+    expect(more.notice).toBe('limit 1001 was reduced to 1000, the most one call returns.');
+    expect(dataOf<Data>(await call({ limit: 1000 }, strictTool)).announcements).toHaveLength(1000);
+  });
+
+  it('is refused over the cap when the server is told to', async () => {
+    expect(await failed({ limit: 1001 }, strictTool)).toMatchObject({
+      code: JsonRpcErrorCode.InvalidParams,
+      data: { issues: [{ path: ['limit'], maximum: 1000 }] },
+    });
+  });
+
+  it('is advertised with a maximum only when that holds', () => {
+    const limitOf = (tool: typeof searchOpeningsTool) =>
+      z.toJSONSchema(tool.input, { io: 'input' }).properties?.limit;
+    expect(limitOf(searchOpeningsTool)).toMatchObject({ type: 'integer', minimum: 1, default: 25 });
+    expect(limitOf(searchOpeningsTool)).not.toHaveProperty('maximum');
+    expect(limitOf(strictTool)).toMatchObject({ minimum: 1, maximum: 1000, default: 25 });
+  });
+});
+
+describe('cursors', () => {
+  const pay = (maximumSalary?: number, salaryType = 'Per Year') => ({ maximumSalary, salaryType });
+
+  it('walk through rows without yearly pay, a page of any size at a time', async () => {
+    await hold(
+      listed(pay(80_000), pay(), pay(90_000), pay(500, 'Per Day'), pay(), pay(40, 'Per Hour')),
+    );
+    const first = await search({ sort: 'salary', limit: 4 });
+    const second = await search({ sort: 'salary', limit: 1, cursor: first.next_cursor });
+    const third = await search({ sort: 'salary', cursor: second.next_cursor });
+
+    expect([first, second, third].map(numbersOf)).toEqual([
+      [at(2), at(5), at(0), at(1)],
+      [at(3)],
+      [at(4)],
+    ]);
+    expect(third).not.toHaveProperty('next_cursor');
+    expect([first, second, third].map(({ totalCount }) => totalCount)).toEqual([6, 6, 6]);
+  });
+
+  it('hold for the same filters in other words and another order', async () => {
+    await hold(listed(...Array.from({ length: 3 }, () => ({ ...inSeries('1360', '0610') }))));
+    const { next_cursor: cursor } = await search({
+      agencies: ['QX', 'BIT'],
+      series: ['1360', 'Nurse'],
+      hiring_paths: ['vet', 'student'],
+      limit: 1,
+    });
+    const next = await search({
+      agencies: 'DIVA, Bureau of Imaginary Tides, QXTB',
+      series: '610, Oceanography',
+      hiring_paths: 'Students, Veterans, public',
+      targeted_only: false,
+      remote: false,
+      limit: 2,
+      cursor,
+    });
+    expect(numbersOf(next)).toEqual([at(1), at(2)]);
+  });
+
+  it.each<[string, Arguments]>([
+    ['another filter', { states: ['OR'] }],
+    ['another order', { sort: 'salary' }],
+    ['another group', { hiring_paths: ['vet'] }],
+    ['the groups alone', { hiring_paths: ['public', 'vet'], targeted_only: true }],
+    ['an employer', { current_agency: 'BIT' }],
+  ])('do not carry over to %s', async (_, input) => {
+    await hold(listed({}, {}));
+    const { next_cursor: cursor } = await search({ limit: 1 });
+    expect(await failed({ ...input, cursor })).toMatchObject({
+      message: 'This cursor was made by a different query.',
+      data: { reason: 'invalid_cursor' },
+    });
+  });
+
+  it('go on in the right place after a refresh', async () => {
+    const records = listed({}, {}, {}, {});
+    await hold(records);
+    const first = await search({ limit: 2 });
+    expect(numbersOf(first)).toEqual([at(0), at(1)]);
+
+    // The last row of the page is gone, and a new one is on top.
+    vi.setSystemTime(NOON + 3 * HOUR);
+    archive.records = [
+      ...records.filter(({ usajobsControlNumber }) => usajobsControlNumber !== at(1)),
+      sparseAnnouncement({ usajobsControlNumber: 2000, ...PUBLIC }),
+    ];
+    await search();
+    await finishLoading();
+    const second = await search({ limit: 2, cursor: first.next_cursor });
+
+    expect(numbersOf(second)).toEqual([at(2), at(3)]);
+    expect(second.totalCount).toBe(4);
+    expect(second.as_of > first.as_of).toBe(true);
+  });
+
+  it('past the last row bring an empty page that says so', async () => {
+    const records = listed({}, {});
+    await hold(records);
+    const { next_cursor: cursor } = await search({ limit: 1 });
+    vi.setSystemTime(NOON + 3 * HOUR);
+    archive.records = records.slice(0, 1);
+    await search();
+    await finishLoading();
+
+    expect(await search({ limit: 1, cursor })).toMatchObject({
+      announcements: [],
+      totalCount: 1,
+      source: SOURCE,
+      notice: 'This cursor is past the last match.',
+    });
+  });
+});
+
+describe('errors', () => {
+  /** The calls that are wrong in themselves. Those of a slow or failing USAJOBS have a file of their own. */
+  const cases: [reason: string, input: Arguments, message: string | RegExp][] = [
+    [
+      'group_required',
+      { targeted_only: true },
+      'targeted_only leaves out jobs open to the public, and no other group was named.',
+    ],
+    ['group_required', { targeted_only: true, hiring_paths: ['public'] }, /no other group/],
+    [
+      'unknown_agency',
+      { agencies: ['BIT', 'OII'] },
+      '"OII" names 2 agencies: QXIG Office of Invented Inspections (Department of Invented Affairs); ZPIG Office of Invented Inspections (Pretend Postal Board).',
+    ],
+    [
+      'unknown_agency',
+      { current_agency: 'Ministry of Tides' },
+      /^No agency matches "Ministry of T/,
+    ],
+    ['unknown_series', { series: ['zebra'] }, 'No series matches "zebra".'],
+    [
+      'unknown_series',
+      { series: ['clerk table'] },
+      // From the title of an open job. The other two have one of the words in their names.
+      'No series matches "clerk table". Closest: 2210 Information Technology Management; 0303 Miscellaneous Clerk And Assistant.',
+    ],
+    ['unknown_series', { series: '1360, 9999' }, /^No series matches "1360, 9999"/],
+    ['unknown_pay_plan', { pay_plan: 'wage' }, /^No pay plan matches "wage"\. Closest: WG .*; WS /],
+    ['unknown_pay_plan', { grade_min: 'XX-10' }, /^No pay plan matches "XX"/],
+    [
+      'mixed_pay_plans',
+      { pay_plan: 'GS', grade_min: 'WG-10' },
+      'This call names more than one pay plan: GS, WG. Grades compare only within one.',
+    ],
+    ['mixed_pay_plans', { grade_min: 'WG-10', grade_max: 'WS-12' }, /WG, WS/],
+    ['unknown_state', { states: ['OR', 'Ontario'] }, /^No state matches "Ontario"/],
+    ['invalid_cursor', { cursor: 'abc' }, 'This cursor cannot be read.'],
+  ];
+  const declared = searchOpeningsTool.errors ?? [];
+
+  it.each(cases)('%s: %o', async (reason, input, message) => {
+    await hold(listed(inSeries('2210')));
+    const contract = declared.find((one) => one.reason === reason);
+
+    const error = await failed(input);
+
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.ValidationError,
+      data: { reason, retryable: false, recovery: { hint: contract?.recovery } },
+    });
+    expect(error.message).toMatch(message);
+  });
+
+  it('are all raised, here or by a slow or failing USAJOBS', () => {
+    const elsewhere = ['snapshot_loading', 'upstream_unavailable'];
+    const raised = new Set([...cases.map(([reason]) => reason), ...elsewhere]);
+    expect([...raised].sort()).toEqual(declared.map(({ reason }) => reason).sort());
+  });
+
+  it('send nobody to a tool that a deployment can turn off', () => {
+    const { description, input, output } = searchOpeningsTool;
+    const written = JSON.stringify([
+      description,
+      z.toJSONSchema(input, { io: 'input' }),
+      z.toJSONSchema(output),
+      declared,
+    ]);
+    expect([...new Set(written.match(/usajobs_\w+/g))]).toEqual(['usajobs_list_reference']);
+  });
+
+  it('come before anything is read', async () => {
+    expect(await failed({ targeted_only: true })).toMatchObject({
+      data: { reason: 'group_required' },
+    });
+    expect(archive.requests).toEqual([]);
+    expect(codeLists.requests).toEqual([]);
+  });
+});

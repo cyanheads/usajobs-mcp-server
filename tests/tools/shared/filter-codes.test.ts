@@ -1,0 +1,447 @@
+/**
+ * @fileoverview Tests for the codes in the filters of a call: which lists they need, values that
+ * hold several, grades that name their pay plan, groups of agencies, what a miss carries, and
+ * how the result reads.
+ * @module tests/tools/shared/filter-codes.test
+ */
+
+import { createFail } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode, type McpError } from '@cyanheads/mcp-ts-core/errors';
+import { afterEach, describe, expect, it } from 'vitest';
+import { searchHistoryTool } from '@/mcp-server/tools/definitions/search-history.tool.js';
+import {
+  byParameter,
+  type CodeInputs,
+  explainDefense,
+  type FilterCodeOptions,
+  resolveFilterCodes,
+  typedGrades,
+} from '@/mcp-server/tools/shared/filter-codes.js';
+import { Deadline } from '@/services/usajobs/deadline.js';
+import { inSeries } from '../../helpers/announcements.js';
+import { SECOND } from '../../helpers/openings.js';
+import { AGENCIES, SERIES, useServices } from '../../helpers/services.js';
+import { json, silence, text } from '../../helpers/upstream.js';
+import {
+  type CodeRecord,
+  code,
+  codeListBody,
+  sparseAnnouncement,
+} from '../../helpers/usajobs-records.js';
+
+const { advance, archive, codeLists, hold, settle } = useServices();
+
+const deadlines: Deadline[] = [];
+afterEach(() => {
+  for (const deadline of deadlines.splice(0)) deadline[Symbol.dispose]();
+});
+
+/** The options a tool gives, with the errors that history declares. */
+function options(owner = new AbortController()): FilterCodeOptions {
+  const deadline = new Deadline(owner.signal);
+  deadlines.push(deadline);
+  return { deadline, fail: createFail(searchHistoryTool.errors ?? []) };
+}
+
+async function resolve(inputs: CodeInputs, more: Partial<FilterCodeOptions> = {}) {
+  const result = await settle(resolveFilterCodes(inputs, { ...options(), ...more }));
+  if (result.status === 'rejected') throw result.reason;
+  return result.value;
+}
+async function missed(inputs: CodeInputs, more: Partial<FilterCodeOptions> = {}) {
+  const result = await settle(resolveFilterCodes(inputs, { ...options(), ...more }));
+  if (result.status === 'fulfilled') throw new Error('Expected an error');
+  return result.reason as McpError;
+}
+
+const codesIn = (entries: readonly { readonly code: string }[] = []) =>
+  entries.map((entry) => entry.code);
+
+/** Adds entries to the lists of `useServices()`. */
+function add(list: 'agencysubelements' | 'occupationalseries', ...entries: CodeRecord[]) {
+  const usual = { agencysubelements: AGENCIES, occupationalseries: SERIES }[list];
+  codeLists.instead = (name) =>
+    name === list ? json(codeListBody([...usual, ...entries])) : undefined;
+}
+
+describe('the lists', () => {
+  it.each<[CodeInputs, (typeof codeLists.requests)[number][]]>([
+    [{}, []],
+    [{ states: ['OR'] }, []],
+    [{ series: ['1360'] }, ['occupationalseries']],
+    [{ agencies: ['BIT'] }, ['agencysubelements']],
+    [{ current_agency: 'BIT' }, ['agencysubelements']],
+    [{ agencies: ['BIT'], current_agency: 'HLA' }, ['agencysubelements']],
+    [{ pay_plan: 'WG' }, ['payplans']],
+    [{ grade_max: 'WG-10' }, ['payplans']],
+    // GS is known without its list, and so is a grade that names no plan.
+    [{ pay_plan: 'gs', grade_min: 'GS-9', grade_max: '12' }, []],
+    [{ grade_min: '9' }, []],
+  ])('are read only if they are needed: %o', async (inputs, requests) => {
+    await resolve(inputs);
+    expect(codeLists.requests).toEqual(requests);
+  });
+
+  it('are read at once when several are needed', async () => {
+    codeLists.latency = 5 * SECOND;
+    const started = Date.now();
+    await resolve({ agencies: ['BIT'], series: ['1360'], pay_plan: 'WG' });
+    expect(codeLists.requests).toHaveLength(3);
+    // One after another they would take fifteen.
+    expect(Date.now() - started).toBeLessThan(6 * SECOND);
+  });
+
+  it('are not read for a state that does not exist', async () => {
+    const error = await missed({ states: ['Ontario'], series: ['zebra'], agencies: ['zebra'] });
+    expect(error.data?.reason).toBe('unknown_state');
+    expect(codeLists.requests).toEqual([]);
+  });
+
+  it('never load the listing of open announcements', async () => {
+    await missed({ series: ['zebra'] });
+    await advance(10 * SECOND);
+    expect(archive.requests).toEqual([]);
+  });
+});
+
+describe('a value', () => {
+  it.each([
+    [['2210, 1550'], ['2210', '1550']],
+    [['2210,1550,'], ['2210', '1550']],
+    [[' , 2210 ,, nurse '], ['2210', '0610']],
+    [
+      ['1360', '2210, 1360', 'oceanography'],
+      ['1360', '2210'],
+    ],
+    [['303'], ['0303']],
+  ])('%o holds the series %o', async (series, codes) => {
+    expect(codesIn((await resolve({ series })).series)).toEqual(codes);
+  });
+
+  it('is a name with commas before it is several', async () => {
+    add(
+      'agencysubelements',
+      code({ Code: 'QXCM', Value: 'BIT, HLA', ParentCode: 'QX' }),
+      code({ Code: 'QXFW', Value: 'Fish, Lamps, and Tides Office', ParentCode: 'QX' }),
+    );
+    expect(codesIn((await resolve({ agencies: ['BIT, HLA'] })).agencies)).toEqual(['QXCM']);
+    expect(codesIn((await resolve({ agencies: ['HLA, BIT'] })).agencies)).toEqual(['QXHB', 'QXTB']);
+    expect(
+      codesIn((await resolve({ agencies: ['fish, lamps, and tides office'] })).agencies),
+    ).toEqual(['QXFW']);
+  });
+
+  it.each([
+    [['Washington, DC'], ['DC']],
+    [['Washington, D.C.'], ['DC']],
+    [['Washington, Oregon'], ['WA', 'OR']],
+    [
+      ['OR', 'oregon', 'WA, OR'],
+      ['OR', 'WA'],
+    ],
+  ])('%o holds the states %o', async (states, codes) => {
+    expect(codesIn((await resolve({ states })).states)).toEqual(codes);
+  });
+
+  it('is reported whole when one of its parts is unknown', async () => {
+    const { data, message } = await missed({ series: ['1360', '2210, 9999'] });
+    expect(message).toMatch(/^No series matches "2210, 9999"\. Closest: 2210 Information/);
+    expect(data).toMatchObject({ reason: 'unknown_series', input: '2210, 9999' });
+  });
+
+  it('is the one reported that comes first', async () => {
+    const error = await missed({ series: ['1360', 'zebra', 'giraffe'] });
+    expect(error.data?.input).toBe('zebra');
+  });
+});
+
+describe('a miss', () => {
+  it('has the candidates as data and in the message', async () => {
+    const error = await missed({ agencies: ['OII'] });
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.ValidationError,
+      message:
+        '"OII" names 2 agencies: QXIG Office of Invented Inspections (Department of Invented Affairs); ZPIG Office of Invented Inspections (Pretend Postal Board).',
+      data: {
+        reason: 'unknown_agency',
+        input: 'OII',
+        candidate_count: 2,
+        candidates: [
+          {
+            code: 'QXIG',
+            label: 'Office of Invented Inspections',
+            parent: 'Department of Invented Affairs',
+          },
+          { code: 'ZPIG', label: 'Office of Invented Inspections', parent: 'Pretend Postal Board' },
+        ],
+      },
+    });
+  });
+
+  it('says how many candidates there are beyond the ten it has', async () => {
+    const kites = Array.from({ length: 12 }, (_, index) =>
+      code({ Code: `90${10 + index}`, Value: 'Kite Making' }),
+    );
+    add('occupationalseries', ...kites);
+    const { data, message } = await missed({ series: ['kite making'] });
+    expect(data).toMatchObject({ candidate_count: 12 });
+    expect(data?.candidates).toHaveLength(10);
+    expect(message).toMatch(/^"kite making" names 12 series: 9010 .*; 9019 .*; and 2 more\.$/);
+  });
+
+  it('suggests the series of open jobs by their titles, if they are at hand', async () => {
+    const inputs = { series: ['tide clerk'] };
+    expect((await missed(inputs)).data?.candidates).toMatchObject([{ code: '0303' }]);
+
+    await hold(
+      [1, 2].map((usajobsControlNumber) =>
+        sparseAnnouncement({ usajobsControlNumber, ...inSeries('1360') }),
+      ),
+    );
+    expect((await missed(inputs)).data?.candidates).toMatchObject([
+      { code: '1360' },
+      { code: '0303' },
+    ]);
+  });
+
+  it.each<[CodeInputs, string]>([
+    [{ agencies: ['zebra'] }, 'unknown_agency'],
+    [{ current_agency: 'zebra' }, 'unknown_agency'],
+    [{ series: ['zebra'] }, 'unknown_series'],
+    [{ states: ['zebra'] }, 'unknown_state'],
+    [{ pay_plan: 'zebra' }, 'unknown_pay_plan'],
+    [{ pay_plan: 'General Schedule' }, 'unknown_pay_plan'],
+    [{ pay_plan: 'WG-10' }, 'unknown_pay_plan'],
+    [{ grade_min: 'QQ-3' }, 'unknown_pay_plan'],
+  ])('of %o is %s', async (inputs, reason) => {
+    expect((await missed(inputs)).data?.reason).toBe(reason);
+  });
+});
+
+describe('grades', () => {
+  const WG = { code: 'WG', label: 'Nonsupervisory Pay Schedules - Federal Wage System' };
+
+  it.each<[CodeInputs, object]>([
+    [{ grade_min: '12' }, { gradeMin: '12', payPlan: undefined }],
+    [{ grade_min: 'gs-9' }, { gradeMin: '9', payPlan: { code: 'GS' } }],
+    [{ grade_max: 'GS12' }, { gradeMax: '12', gradeMin: undefined, payPlan: { code: 'GS' } }],
+    [{ grade_min: 'WG-10' }, { gradeMin: '10', payPlan: WG }],
+    [
+      { grade_min: '5', grade_max: 'WG 10' },
+      { gradeMin: '5', gradeMax: '10', payPlan: WG },
+    ],
+    [
+      { pay_plan: 'wg', grade_min: 'WG-10' },
+      { gradeMin: '10', payPlan: WG },
+    ],
+    [
+      { pay_plan: `WG ${WG.label}`, grade_max: '3' },
+      { gradeMax: '3', payPlan: WG },
+    ],
+    [{ pay_plan: 'WG' }, { gradeMin: undefined, gradeMax: undefined, payPlan: WG }],
+    // The higher one first, by number and not by text.
+    [
+      { grade_min: '13', grade_max: '9' },
+      { gradeMin: '9', gradeMax: '13' },
+    ],
+    [
+      { grade_min: 'WG-10', grade_max: 'WG-9' },
+      { gradeMin: '9', gradeMax: '10', payPlan: WG },
+    ],
+    [
+      { grade_min: '9', grade_max: '09' },
+      { gradeMin: '9', gradeMax: '09' },
+    ],
+    // These can't be put in order, so they stay as they are.
+    [
+      { grade_min: 'B', grade_max: '3' },
+      { gradeMin: 'B', gradeMax: '3' },
+    ],
+    [
+      { grade_min: 'C', grade_max: 'A' },
+      { gradeMin: 'A', gradeMax: 'C' },
+    ],
+  ])('of %o are read as %o', async (inputs, grades) => {
+    expect(await resolve(inputs)).toMatchObject(grades);
+  });
+
+  it.each<[CodeInputs, string]>([
+    [{ pay_plan: 'GS', grade_min: 'WG-10' }, 'GS, WG'],
+    [{ pay_plan: 'WG', grade_max: 'GS-5' }, 'WG, GS'],
+    [{ grade_min: 'WG-10', grade_max: 'WS-12' }, 'WG, WS'],
+    [{ pay_plan: 'WG', grade_min: 'WG-1', grade_max: 'WS-2' }, 'WG, WS'],
+    [{ pay_plan: 'GS', grade_min: 'WG-1', grade_max: 'WS-2' }, 'GS, WG, WS'],
+  ])('in more than one pay plan are refused: %o', async (inputs, plans) => {
+    expect(await missed(inputs)).toMatchObject({
+      message: `This call names more than one pay plan: ${plans}. Grades compare only within one.`,
+      data: { reason: 'mixed_pay_plans' },
+    });
+  });
+});
+
+describe('a group of agencies', () => {
+  it('stands for the announcements that name it as their department', async () => {
+    const { agencies } = await resolve({ agencies: ['OT', 'KSB', 'QX', 'QX00'] });
+    expect(agencies?.map(({ target }) => target)).toEqual([
+      { departmentName: 'Other Agencies and Independent Organizations' },
+      // A member has a department code of its own.
+      { departmentCode: 'KS' },
+      { departmentCode: 'QX' },
+      { agencyCode: 'QX00', parent: 'QX' },
+    ]);
+  });
+
+  /** A second member, and one that is no more. */
+  const members = [
+    code({ Code: 'LH00', Value: 'Lighthouse Commission', ParentCode: 'OT' }),
+    code({ Code: 'WO00', Value: 'Whale Oil Board', ParentCode: 'OT', IsDisabled: 'Yes' }),
+  ];
+
+  it.each(['OT', 'ot', 'Other Agencies and Independent Organizations'])(
+    'is refused where only one can be asked for, and its members are offered: %s',
+    async (typed) => {
+      add('agencysubelements', ...members);
+      expect(await missed({ agencies: ['BIT', typed] }, { refuseGroups: true })).toMatchObject({
+        message: `"${typed}" names 2 agencies: KS00 Kite Safety Board; LH00 Lighthouse Commission.`,
+        data: {
+          reason: 'unknown_agency',
+          input: typed,
+          candidate_count: 2,
+          candidates: [
+            { code: 'KS00', label: 'Kite Safety Board' },
+            { code: 'LH00', label: 'Lighthouse Commission' },
+          ],
+        },
+      });
+    },
+  );
+
+  // The recovery says to pass a code from the candidates, so each of them has to work.
+  it.each(['Independent Organizations', 'OT, BIT'])(
+    'is not among the candidates where it is refused: %s',
+    async (typed) => {
+      add('agencysubelements', ...members);
+      const { data } = await missed({ agencies: [typed] }, { refuseGroups: true });
+      const candidates = data?.candidates as { code: string }[];
+      expect(candidates.length).toBeGreaterThan(0);
+      expect(codesIn(candidates)).not.toContain('OT');
+    },
+  );
+
+  it('is not a department, which can be asked for', async () => {
+    const { agencies } = await resolve({ agencies: ['QX', 'DOD'] }, { refuseGroups: true });
+    expect(codesIn(agencies)).toEqual(['QX', 'DD']);
+  });
+});
+
+describe('what the inputs came to, by parameter', () => {
+  it('has codes to tell queries apart, and names to read', async () => {
+    const { bare, named } = byParameter(
+      await resolve({
+        agencies: ['BIT'],
+        current_agency: 'HLA',
+        series: ['nurse', '2210'],
+        states: ['or'],
+        grade_min: 'WG-10',
+        grade_max: '5',
+      }),
+    );
+    expect(bare).toEqual({
+      agencies: ['QXTB'],
+      current_agency: 'QXHB',
+      series: ['0610', '2210'],
+      states: ['Oregon'],
+      pay_plan: 'WG',
+      grade_min: '5',
+      grade_max: '10',
+    });
+    expect(named).toEqual({
+      agencies: ['QXTB Bureau of Imaginary Tides'],
+      current_agency: 'QXHB Harbor Lights Administration',
+      series: ['0610 Nurse', '2210 Information Technology Management'],
+      states: ['OR Oregon'],
+      pay_plan: 'WG Nonsupervisory Pay Schedules - Federal Wage System',
+      grade_min: '5',
+      grade_max: '10',
+    });
+  });
+
+  it.each<[CodeInputs, string | undefined]>([
+    [{}, undefined],
+    [{ grade_max: '9' }, 'GS'],
+    [{ grade_min: 'GS-9' }, 'GS'],
+    [{ pay_plan: 'GS' }, 'GS'],
+  ])('has the pay plan that %o is in: %s', async (inputs, plan) => {
+    const { bare, named } = byParameter(await resolve(inputs));
+    expect(bare.pay_plan).toBe(plan);
+    expect(named.pay_plan).toBe(plan);
+  });
+});
+
+describe('the grades for the filters', () => {
+  it('are what was typed, with the plan only if it was typed as one', async () => {
+    const typed = { grade_min: 'WG-10', grade_max: '5' };
+    expect(typedGrades(typed, await resolve(typed))).toEqual({ ...typed, pay_plan: undefined });
+
+    const withPlan = { grade_min: '09', pay_plan: 'wg' };
+    expect(typedGrades(withPlan, await resolve(withPlan))).toEqual({
+      grade_min: '09',
+      grade_max: undefined,
+      pay_plan: 'WG',
+    });
+  });
+});
+
+describe('a call that names Defense', () => {
+  const ALL = 'Army (AR), Navy (NV), and Air Force (AF) are filed as separate departments';
+
+  it.each<[string, CodeInputs, string[]]>([
+    ['alone', { agencies: ['DOD'] }, [`${ALL}; add them to include their jobs.`]],
+    [
+      'with one of the three',
+      { agencies: ['DD', 'NV'] },
+      [
+        'Army (AR) and Air Force (AF) are filed as separate departments; add them to include their jobs.',
+      ],
+    ],
+    [
+      'with two of them',
+      { agencies: ['AR', 'DD', 'NV'] },
+      ['Air Force (AF) is filed as a separate department; add it to include its jobs.'],
+    ],
+    ['with all three', { agencies: ['DD, AR, NV, AF'] }, []],
+    [
+      'as the employer',
+      { current_agency: 'DD' },
+      [`${ALL}; for an employee of one of them, pass that one as current_agency.`],
+    ],
+    ['not at all', { agencies: ['AR', 'QX'], current_agency: 'NV' }, []],
+  ])('%s is told what is missing', async (_, inputs, sentences) => {
+    expect(explainDefense(await resolve(inputs))).toEqual(sentences);
+  });
+
+  it('twice is told both', async () => {
+    const inputs = { agencies: ['DD'], current_agency: 'DD' };
+    expect(explainDefense(await resolve(inputs))).toHaveLength(2);
+  });
+});
+
+describe('a list that can not be had', () => {
+  it('ends the call as an upstream failure', async () => {
+    codeLists.instead = () => text('No', { status: 404 });
+    expect((await missed({ series: ['1360'] })).data?.reason).toBe('upstream_unavailable');
+    codeLists.instead = () => silence;
+    expect(await missed({ pay_plan: 'WG' })).toMatchObject({
+      message: 'USAJOBS did not send its list of pay plans in time.',
+      data: { reason: 'upstream_unavailable' },
+    });
+  });
+
+  it("ends it with the caller's own reason when it cancels", async () => {
+    codeLists.instead = () => silence;
+    const owner = new AbortController();
+    const reason = new Error('Changed my mind');
+    setTimeout(() => owner.abort(reason), 2 * SECOND);
+    expect(await missed({ series: ['1360'], agencies: ['BIT'] }, options(owner))).toBe(reason);
+  });
+});

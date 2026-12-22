@@ -1,0 +1,235 @@
+/**
+ * @fileoverview Tests for the test of one location: cities as people type them, countries by
+ * their other names, places that could be anywhere in the US, and remote jobs.
+ * @module tests/services/announcements/place-filter.test
+ */
+
+import { describe, expect, it } from 'vitest';
+import type { Place } from '@/services/announcements/announcement.js';
+import {
+  buildPlaceTest,
+  countryKey,
+  type PlaceQuery,
+} from '@/services/announcements/place-filter.js';
+
+const US = 'United States';
+const REMOTE: Place = { city: 'Anywhere in the U.S. (remote job)', country: US };
+const NEGOTIABLE: Place = { city: 'Location Negotiable After Selection', country: US };
+
+const inUs = (city: string, state: string): Place => ({ city, state, country: US });
+const abroad = (city: string, country: string): Place => ({ city, country });
+const judge = (query: PlaceQuery, place: Place) => buildPlaceTest(query)?.(place);
+
+it('makes no test of a query without a place', () => {
+  expect(buildPlaceTest({})).toBeUndefined();
+  expect(buildPlaceTest({ remote: false })).toBeUndefined();
+});
+
+describe('states', () => {
+  it.each([
+    ['the state', inUs('Astoria', 'Oregon'), 'pass'],
+    ['another of those asked for', inUs('Fairbanks', 'Alaska'), 'pass'],
+    ['another state', inUs('Savannah', 'Georgia'), 'fail'],
+    ['a US place without a state', NEGOTIABLE, 'unknown'],
+    ['a remote job', REMOTE, 'unknown'],
+    ['a place abroad', abroad('Reykjavik', 'Iceland'), 'fail'],
+    ['a place with nothing but a city', { city: 'Somewhere' }, 'unknown'],
+  ])('%s', (_, place, outcome) => {
+    expect(judge({ states: ['Oregon', 'Alaska'] }, place)).toBe(outcome);
+  });
+});
+
+describe('Georgia', () => {
+  const atlanta = inUs('Atlanta', 'Georgia');
+  const tbilisi = abroad('Tbilisi', 'Georgia');
+
+  it.each([
+    ['states', { states: ['Georgia'] }, 'pass', 'fail'],
+    ['country', { country: 'Georgia' }, 'fail', 'pass'],
+    ['its two-letter code as a country', { country: 'GE' }, 'fail', 'pass'],
+    ['the end of Atlanta', { city: 'Atlanta, Georgia' }, 'pass', 'fail'],
+    ['the end of Tbilisi', { city: 'Tbilisi, Georgia' }, 'fail', 'pass'],
+    ['the postal code behind Atlanta', { city: 'Atlanta, GA' }, 'pass', 'fail'],
+    ['both a state and a country', { states: ['Georgia'], country: 'Georgia' }, 'fail', 'fail'],
+  ])('as %s', (_, query, inAtlanta, inTbilisi) => {
+    expect(judge(query, atlanta)).toBe(inAtlanta);
+    expect(judge(query, tbilisi)).toBe(inTbilisi);
+  });
+});
+
+describe('city', () => {
+  it.each<[typed: string, place: Place]>([
+    ['San Diego', inUs('San Diego', 'California')],
+    ['san diego, ca', inUs('San Diego', 'California')],
+    ['San Diego CA', inUs('San Diego', 'California')],
+    ['San Diego, California', inUs('San Diego', 'California')],
+    ['San Diego, CA, USA', inUs('San Diego', 'California')],
+    ['San Diego,', inUs('San Diego', 'California')],
+    ['Diego', inUs('San Diego', 'California')],
+    ['Washington DC', inUs('Washington', 'District of Columbia')],
+    ['Washington, D.C.', inUs('Washington', 'District of Columbia')],
+    ['Washington, District of Columbia', inUs('Washington', 'District of Columbia')],
+    ['St. Louis', inUs('Saint Louis', 'Missouri')],
+    ['Saint Louis MO', inUs('St. Louis', 'Missouri')],
+    ['Ft Worth, TX', inUs('Fort Worth', 'Texas')],
+    ['Mt. Vernon', inUs('Mount Vernon', 'Washington')],
+    ['Sault Ste. Marie', inUs('Sault Sainte Marie', 'Michigan')],
+    ['Eglin Air Force Base', inUs('Eglin AFB', 'Florida')],
+    ['Eglin AFB, FL', inUs('Eglin AFB', 'Florida')],
+    ['New York City', inUs('New York', 'New York')],
+    ['NYC', inUs('New York', 'New York')],
+    ['New York City, NY', inUs('New York', 'New York')],
+    ['Winston Salem', inUs('Winston-Salem', 'North Carolina')],
+    ['Pentagon, Arlington', inUs('Pentagon, Arlington', 'Virginia')],
+    ['Pentagon, Arlington, Virginia', inUs('Pentagon, Arlington', 'Virginia')],
+    ['Arlington, VA', inUs('Pentagon, Arlington', 'Virginia')],
+    ['Zama, Camp Zama, Japan', abroad('Zama, Camp Zama', 'Japan')],
+    ['Sasebo, Japan', abroad('Sasebo', 'Japan')],
+    ['Sasebo, JP', abroad('Sasebo', 'Japan')],
+    ['London, England', abroad('London', 'United Kingdom')],
+    ['San José, Costa Rica', abroad('San Jose', 'Costa Rica')],
+    ['Vancouver, CA', abroad('Vancouver', 'Canada')],
+    ['Hagatna, Guam', inUs('Hagatna', 'Guam')],
+  ])('"%s" is %o', (city, place) => {
+    expect(judge({ city }, place)).toBe('pass');
+  });
+
+  it.each<[typed: string, place: Place]>([
+    ['San Diego', inUs('San Antonio', 'Texas')],
+    ['San Diego, CA', inUs('San Diego', 'Texas')],
+    ['San Diego TX', inUs('San Diego', 'California')],
+    ['Portland, OR', inUs('Portland', 'Maine')],
+    ['Port', inUs('Portland', 'Maine')],
+    ['Pentagon, Arlington', inUs('Arlington', 'Virginia')],
+    ['Pentagon, Arlington, Texas', inUs('Pentagon, Arlington', 'Virginia')],
+    ['Naples, Italy', inUs('Naples', 'Florida')],
+    ['Naples, FL', abroad('Naples', 'Italy')],
+    ['San Diego, CA, Japan', inUs('San Diego', 'California')],
+    ['Astoria, OR', { state: 'Oregon', country: US }],
+  ])('"%s" is not %o', (city, place) => {
+    expect(judge({ city }, place)).toBe('fail');
+  });
+
+  it.each([
+    ['San Diego', 'unknown'],
+    ['San Diego, CA', 'unknown'],
+    ['San Diego, USA', 'unknown'],
+    ['Tbilisi, Georgia', 'unknown'],
+    ['Pentagon, Arlington', 'unknown'],
+    ['Tokyo, Japan', 'fail'],
+    ['Tokyo, JP', 'fail'],
+    ['London, UK', 'fail'],
+    ['Seoul, Korea', 'fail'],
+  ])('a US place without a state might be "%s": %s', (city, outcome) => {
+    expect(judge({ city }, NEGOTIABLE)).toBe(outcome);
+  });
+
+  it('is found by its words even in a place without a state', () => {
+    expect(judge({ city: 'Negotiable' }, NEGOTIABLE)).toBe('pass');
+  });
+
+  it('has to be in the state and the country asked for beside it', () => {
+    const portland = inUs('Portland', 'Oregon');
+    expect(judge({ city: 'Portland', states: ['Oregon'] }, portland)).toBe('pass');
+    expect(judge({ city: 'Portland', states: ['Maine'] }, portland)).toBe('fail');
+    expect(judge({ city: 'Portland, ME', states: ['Oregon'] }, portland)).toBe('fail');
+    expect(judge({ city: 'Portland', country: 'US' }, portland)).toBe('pass');
+    expect(judge({ city: 'Portland', country: 'Canada' }, portland)).toBe('fail');
+  });
+});
+
+describe('country', () => {
+  it.each([
+    ['Japan', 'Japan'],
+    ['jp', 'Japan'],
+    ['US', US],
+    ['U.S.', US],
+    ['USA', US],
+    ['U.S.A.', US],
+    ['the United States', US],
+    ['United States of America', US],
+    ['UK', 'United Kingdom'],
+    ['GB', 'United Kingdom'],
+    ['Great Britain', 'United Kingdom'],
+    ['England', 'United Kingdom'],
+    ['The United Kingdom', 'United Kingdom'],
+    ['KR', 'South Korea'],
+    ['Korea', 'South Korea'],
+    ['Republic of Korea', 'South Korea'],
+    ['TR', 'Turkey'],
+    ['Türkiye', 'Turkey'],
+    ['UAE', 'United Arab Emirates'],
+    ['AE', 'United Arab Emirates'],
+    ['CA', 'Canada'],
+    ['bahamas', 'The Bahamas'],
+  ])('%s is %s', (country, published) => {
+    expect(judge({ country }, abroad('Anytown', published))).toBe('pass');
+  });
+
+  it.each([
+    ['Japan', 'South Korea'],
+    ['Korea', 'North Korea'],
+    ['ZQ', 'Japan'],
+    ['Guinea', 'Papua New Guinea'],
+  ])('%s is not %s', (country, published) => {
+    expect(judge({ country }, abroad('Anytown', published))).toBe('fail');
+  });
+
+  it('is unknown only where none is given', () => {
+    expect(judge({ country: 'US' }, NEGOTIABLE)).toBe('pass');
+    expect(judge({ country: 'Japan' }, NEGOTIABLE)).toBe('fail');
+    for (const nowhere of [{}, { city: 'Somewhere' }]) {
+      expect(judge({ country: 'US' }, nowhere)).toBe('unknown');
+      expect(judge({ country: 'Japan' }, nowhere)).toBe('unknown');
+      expect(judge({ country: 'US', states: ['Ohio'] }, nowhere)).toBe('unknown');
+      expect(judge({ country: 'US', city: 'Dayton' }, nowhere)).toBe('unknown');
+      expect(judge({ country: 'US', remote: true }, nowhere)).toBe('fail');
+    }
+    const dayton = { city: 'Dayton', state: 'Ohio' };
+    expect(judge({ country: 'US' }, dayton)).toBe('pass');
+    expect(judge({ country: 'Japan' }, dayton)).toBe('fail');
+  });
+
+  it('decides whether a place without a state might be in the state or city asked for', () => {
+    expect(judge({ country: 'US', states: ['Ohio'] }, NEGOTIABLE)).toBe('unknown');
+    expect(judge({ country: 'US', city: 'Dayton' }, NEGOTIABLE)).toBe('unknown');
+    expect(judge({ country: 'Japan', states: ['Ohio'] }, NEGOTIABLE)).toBe('fail');
+    expect(judge({ country: 'Japan', city: 'Dayton' }, NEGOTIABLE)).toBe('fail');
+  });
+
+  it('gives an unknown code back as it is', () => {
+    expect(countryKey('ZQ')).toBe('zq');
+  });
+});
+
+describe('remote', () => {
+  it.each<[query: PlaceQuery, outcome: string]>([
+    [{ remote: true }, 'pass'],
+    [{ remote: true, states: ['Ohio'] }, 'pass'],
+    [{ remote: true, city: 'Dayton' }, 'pass'],
+    [{ remote: true, city: 'Dayton, OH' }, 'pass'],
+    [{ remote: true, country: 'USA' }, 'pass'],
+    [{ remote: true, country: 'Japan' }, 'fail'],
+    [{ remote: true, city: 'Tokyo, Japan' }, 'fail'],
+  ])('a job from anywhere in the US, against %o: %s', (query, outcome) => {
+    expect(judge(query, REMOTE)).toBe(outcome);
+  });
+
+  it('leaves out every other place, even one that might be anywhere', () => {
+    expect(judge({ remote: true }, inUs('Dayton', 'Ohio'))).toBe('fail');
+    expect(judge({ remote: true, states: ['Ohio'] }, inUs('Dayton', 'Ohio'))).toBe('fail');
+    expect(judge({ remote: true, states: ['Ohio'] }, NEGOTIABLE)).toBe('fail');
+  });
+});
+
+it('keeps places apart that share all but one part', () => {
+  const test = buildPlaceTest({ city: 'Naples', states: ['Florida'] });
+  const places = [
+    inUs('Naples', 'Florida'),
+    inUs('Naples', 'Maine'),
+    abroad('Naples', 'Italy'),
+    abroad('Naples', US),
+    inUs('Naples', 'Florida'),
+  ];
+  expect(places.map((place) => test?.(place))).toEqual(['pass', 'fail', 'fail', 'unknown', 'pass']);
+});

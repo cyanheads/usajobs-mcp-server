@@ -30,6 +30,49 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 
 ---
 
+## This Server
+
+Wraps the keyless USAJOBS API at `data.usajobs.gov`, run by the US Office of Personnel Management (OPM): announcements of federal civilian jobs, open and closed, and the code lists they use. [`docs/design.md`](docs/design.md) is the specification: every tool, the shared contracts, the services, the measurements behind the numbers, and why each choice was made. Read the section you are about to change, and change it along with the code.
+
+**Tools:** `usajobs_search_openings`, `usajobs_get_announcement`, `usajobs_search_history`, `usajobs_list_reference`, and with SQL on (`CANVAS_PROVIDER_TYPE`, `duckdb` unless set) `usajobs_dataframe_describe`, `usajobs_dataframe_query`, and, off by default, `usajobs_dataframe_drop`. No resources or prompts, and no auth scopes, since all of the data is public.
+
+**Services.** Each stateful one has an `init…()` called in `setup()`, a `get…()`, and a `dispose…()` awaited in `teardown()`, in the reverse order.
+
+| Module | Holds | Needs |
+|:-------|:------|:------|
+| `services/usajobs/` | `UsajobsClient`: every request to USAJOBS, with one pacer for the process, retries, and schemas for the raw answers. `Deadline`: one call's time budget | |
+| `services/reference/code-lists.ts` | `CodeLists`: the agency, series, and pay plan lists, each loaded when first needed and again after a day | `UsajobsClient` |
+| `services/reference/` (the rest) | Tables (`hiring-paths`, `statuses`, `gs-grades`, `us-states`), the resolvers that turn a code, acronym, or name into one entry, and the topics of `usajobs_list_reference` | a loaded `CodeList` |
+| `services/announcements/` | `Announcement`, the form every record is normalized to; the filters search and history share, each answering pass, fail, or unknown; the sort orders and the page after a cursor. No state | the raw schemas, `CodeNames` |
+| `services/announcements/announcement-lookup.ts`, `announcement-text.ts`, `html-to-markdown.ts` | One announcement by any of its numbers or its link, the record and the text read at once; the text by section, as Markdown. No state | `UsajobsClient` |
+| `services/windows/` | `WindowStore`: resumable reads of one scope (series, agency) and date window, kept in memory for the call that continues them | `UsajobsClient` |
+| `services/openings/` | `OpeningsSnapshot`: the open announcements in memory, with a copy on disk, refreshed every three hours over HTTP and on demand over stdio. `findOpenings()`: the snapshot, or without one a search's own scope read live. `searchOpenings()`: one search over rows in memory | `UsajobsClient`, `WindowStore` |
+| `services/history/` | `readHistory()`: every announcement of a scope and window, or only counts when there are over 10,000. `searchHistory()`: one search over what was read, with the counts of a first page. No state | `WindowStore` |
+| `services/canvas-bridge/` | `CanvasBridge`: the matches of a history search as four SQL tables, kept six hours at most, and the SELECTs over them. `dataset-tables.ts` defines each column once: type, description, value | the framework's `core.canvas` |
+| `mcp-server/tools/shared/` | What tools have in common: input fields, the codes in filters, page size, cursors, attribution, the announcement row | `CodeLists` |
+
+**Conventions**
+
+- **Only `UsajobsClient` calls USAJOBS.** The pacer sees nothing else, and four requests at a time is a ceiling: the API publishes no rate, and its terms bar an unreasonable burden.
+- **One `Deadline` a call:** `using deadline = new Deadline(ctx.signal)`. Read time only through `Date.now()`, `setTimeout`, and `setInterval`, never `AbortSignal.timeout()`, or fake timers can't drive it.
+- **Three endings stay apart:** the upstream failed (`upstream_unavailable`), time ran out (`isOutOfTime()`, which whoever set the deadline turns into a reason), and the caller cancelled, which passes through untouched and is never retried.
+- **A 204 is an answer.** USAJOBS sends it for an unknown number, an unknown code, and an empty window alike.
+- **What USAJOBS left out stays out.** An absent field is absent in the output, never `0`, `''`, or a made-up label. A hiring path label missing from the table passes through as text.
+- **Codes are never guessed.** A resolver returns one entry, or a miss with candidates for the caller to choose from. Filters that hold codes go through `resolveFilterCodes()`, whose reasons the tool declares with `thrownBy: 'service'`.
+- **A name that decides a match is waited for, a name that is only shown isn't.** Keywords match series names and acronyms, which only the code lists have (`loadNames()`). Rows leave out a name that isn't in yet. History waits too, since it lists counts by code and is reading announcements meanwhile.
+- **An agency's text is quoted.** In `content[]` it goes behind `> `, line by line, so nothing in it can pass for the server's own words. That holds only while its lines end in `\n` alone, which `html-to-markdown.ts` and `announcement-text.ts` see to.
+- **Never say a person is eligible or qualified.** Report which groups an announcement accepts and what the agency wrote.
+- **Every response with data carries `source`** (the `SOURCE` constant) and the time of the data. The API terms ask for both.
+- **A fixed table that is a reference topic has a `…_CHECKED_ON` date**, which callers see as `retrieved_at`. Compare the table with OPM's page and move the date in the same edit.
+- **Listing tools share `pageLimit()`, `cursorField`, and `nextCursorField`.** A `limit` over the cap is served at the cap with a notice. The query hash in a cursor takes everything that decides which rows match and their order, never `limit`.
+- **Optional text goes through `blankAsUnset`, words to look for through `wordsOrUnset`, lists through `listOrUnset`, choices through `choice` and its variants.** Leave numbers and booleans bare, or the framework stops repairing `"50"` and `"true"`. Every string has a maximum length.
+- **One `ctx.enrich.notice()` a call.** Collect the sentences and join them, since the framework keeps only the last.
+- **A tool behind a gate is named nowhere else** while its gate may be off: not in another tool's description, notice, or recovery, and in the instructions only when its gate is on. The one exception is the notice of a history search that staged a dataset.
+- **A dataset's name is its only protection.** Without authentication all HTTP callers share one canvas. Never list datasets, never return the canvas ID, and never pass on engine text that could hold a name the caller didn't send (`sql-errors.ts`).
+- **All of a caller's SQL goes through `CanvasBridge.query()`,** which refuses what the framework's gate lets through (`sql-guard.ts`) and runs two queries at a time (`sql-query.ts`).
+
+---
+
 ## Core Rules
 
 - **Logic throws, framework catches.** Tool/resource handlers are pure — throw on failure, no `try/catch`. Plain `Error` is fine; the framework catches, classifies, and formats. Use error factories (`notFound()`, `validationError()`, etc.) when the error code matters.
@@ -47,100 +90,80 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 ### Tool
 
 ```ts
-import { tool, z } from '@cyanheads/mcp-ts-core';
+// src/mcp-server/tools/definitions/list-reference.tool.ts, shortened
+export function buildListReferenceTool({ clampLimits }: Pick<ToolGates, 'clampLimits'>) {
+  const pageSize = pageLimit({ cap: MAX_ENTRIES, clamp: clampLimits, rows: 'entries' });
 
-export const searchItems = tool('search_items', {
-  description: 'Search inventory items by query.',
-  annotations: { readOnlyHint: true },
-  input: z.object({
-    query: z.string().describe('Search terms'),
-    limit: z.number().int().min(1).max(100).default(10).describe('Max results (1–100)'),
-  }),
-  output: z.object({
-    items: z.array(z.object({
-      id: z.string().describe('Item ID'),
-      name: z.string().describe('Item name'),
-    })).describe('Matching items'),
-  }),
-  auth: ['inventory:read'],
+  return tool('usajobs_list_reference', {
+    description: 'Look up the codes and terms USAJOBS uses: …',
+    annotations: { readOnlyHint: true, openWorldHint: true },
+    input: z.object({
+      topic: choice(REFERENCE_TOPICS, TOPIC_ALIASES).describe('hiring_paths: the groups …'),
+      filter: blankAsUnset(z.string().max(MAX_FILTER_LENGTH)).describe('A code, an acronym, …'),
+      limit: pageSize.field,
+      cursor: cursorField,
+    }),
+    output: z.object({
+      entries: z.array(entrySchema).describe('The matching entries, in code order.'),
+      next_cursor: nextCursorField,
+    }),
+    enrichment: {
+      totalCount: z.number().describe('How many entries match, on all pages together.'),
+      source: sourceField,
+      retrieved_at: z.string().describe('When the codes were loaded from USAJOBS. …'),
+      notice: z.string().optional().describe('What to know about this result.'),
+    },
+    errors: [/* see Errors */],
 
-  async handler(input, ctx) {
-    const items = await findItems(input.query, input.limit);
-    ctx.log.info('Search completed', { query: input.query, count: items.length });
-    return { items };
-  },
+    async handler({ filter, limit, topic }, ctx) {
+      using deadline = new Deadline(ctx.signal);
+      const matches = await findReferences(topic, filter, getCodeLists(), deadline);
+      // Required enrichment goes in before any branch, so that every return carries it.
+      ctx.enrich.total(matches.entries.length);
+      ctx.enrich({ source: SOURCE, retrieved_at: matches.retrievedAt });
+      return { entries: matches.entries.slice(0, pageSize.apply(limit).limit).map(toEntry) };
+    },
 
-  // format() populates content[] — the markdown twin of structuredContent.
-  // Different clients read different surfaces (Claude Code → structuredContent,
-  // Claude Desktop → content[]); both must carry the same data.
-  // Enforced at lint time: every field in `output` must appear in the rendered text.
-  format: (result) => [{
-    type: 'text',
-    text: result.items.map(i => `**${i.id}**: ${i.name}`).join('\n'),
-  }],
-});
+    format: ({ entries }) => [{ type: 'text', text: entries.map(renderEntry).join('\n') }],
+  });
+}
+
+/** `lint:mcp` checks exported definitions, not what builds them. */
+export const listReferenceTool = buildListReferenceTool({ clampLimits: true });
 ```
 
-### Resource
+`format()` populates `content[]`, the markdown twin of `structuredContent`. Different clients read different surfaces (Claude Code → `structuredContent`, Claude Desktop → `content[]`), so both must carry the same data; the linter fails a field of `output` that the text leaves out. Text from USAJOBS goes through `escapeMarkdownInline()` there and stays raw in the output.
 
-```ts
-import { resource, z } from '@cyanheads/mcp-ts-core';
-import { notFound } from '@cyanheads/mcp-ts-core/errors';
+Add a tool to `buildToolDefinitions()` in `definitions/index.ts`, and its sentences to `server-instructions.ts` as a constant of their own. Set `sourceUrl`: the landing page derives a link from the tool's full name, and the files here leave out the `usajobs` prefix.
 
-export const itemData = resource('inventory://{itemId}', {
-  description: 'Fetch an inventory item by ID.',
-  params: z.object({ itemId: z.string().describe('Item identifier') }),
-  auth: ['inventory:read'],
-  async handler(params, ctx) {
-    const item = await ctx.state.get(`item/${params.itemId}`);
-    if (!item) throw notFound(`Item ${params.itemId} not found`, { itemId: params.itemId });
-    return item;
-  },
-});
-```
+### Resource and prompt
 
-### Prompt
-
-```ts
-import { prompt, z } from '@cyanheads/mcp-ts-core';
-
-export const reviewCode = prompt('review_code', {
-  description: 'Review code for issues and best practices.',
-  args: z.object({
-    code: z.string().describe('Code to review'),
-    language: z.string().optional().describe('Programming language'),
-  }),
-  generate: (args) => [
-    { role: 'user', content: { type: 'text', text: `Review this ${args.language ?? ''} code:\n${args.code}` } },
-  ],
-});
-```
+This server has neither, by decision (`docs/design.md` § Resources, § Prompts). The `add-resource` and `add-prompt` skills have the patterns.
 
 ### Server config
 
 ```ts
-// src/config/server-config.ts — lazy-parsed, separate from framework config
-import { z } from '@cyanheads/mcp-ts-core';
-import { parseEnvConfig } from '@cyanheads/mcp-ts-core/config';
-
+// src/config/server-config.ts
 const ServerConfigSchema = z.object({
-  apiKey: z.string().describe('External API key'),
-  maxResults: z.coerce.number().default(100),
-  verboseLogging: z.stringbool().default(false).describe('Enable verbose logging'),
+  clampLimits: z
+    .stringbool()
+    .default(true)
+    .describe('Serve a limit above the cap at the cap, instead of rejecting it.'),
 });
 
-let _config: z.infer<typeof ServerConfigSchema> | undefined;
-export function getServerConfig() {
-  _config ??= parseEnvConfig(ServerConfigSchema, {
-    apiKey: 'MY_API_KEY',
-    maxResults: 'MY_MAX_RESULTS',
-    verboseLogging: 'MY_VERBOSE_LOGGING',
-  });
-  return _config;
-}
+const ENV_VARS = {
+  clampLimits: 'USAJOBS_CLAMP_LIMITS',
+} as const satisfies Record<keyof ServerConfig, string>;
+
+/** An invalid value reads as the default here, and stops startup in getServerConfig(). */
+const ToolGatesSchema = z.object({
+  clampLimits: ServerConfigSchema.shape.clampLimits.catch(true),
+});
 ```
 
-`parseEnvConfig` maps Zod schema paths → env var names so errors name the variable (`MY_API_KEY`) not the path (`apiKey`). Throws `ConfigurationError`, which the framework prints as a clean startup banner when the call runs in `setup()`; a call at import, such as a module-scope `disabledTool()` gate, exits on the raw stack instead.
+The variables are read twice. `readToolGates()` runs before `createApp()`, for what the tool list depends on, and never throws. `getServerConfig()` runs in `setup()` and does. A setting that shapes the tool list goes in both schemas.
+
+`parseEnvConfig` maps Zod schema paths → env var names so errors name the variable (`USAJOBS_CLAMP_LIMITS`) not the path (`clampLimits`). Throws `ConfigurationError`, which the framework prints as a clean startup banner when the call runs in `setup()`; a call at import, such as a module-scope `disabledTool()` gate, exits on the raw stack instead.
 
 For env booleans use `z.stringbool()`, never `z.coerce.boolean()` — `Boolean("false")` is `true`, so a coerced flag can't be disabled through the environment. `z.stringbool()` parses `true/false`, `1/0`, `yes/no`, `on/off`, `y/n`, and `enabled/disabled` (any case) and rejects anything else, so `=false` actually disables.
 
@@ -149,26 +172,35 @@ For env booleans use `z.stringbool()`, never `z.coerce.boolean()` — `Boolean("
 `createApp()` accepts optional identity fields forwarded to the SDK's `initialize` response and the server manifest (`/.well-known/mcp.json`):
 
 ```ts
+// src/index.ts
+const gates = readToolGates();
+
 await createApp({
-  name: 'my-mcp-server',
-  title: 'my-mcp-server',                     // same hyphenated name as `name`
-  description: 'One-line description.',        // wins over MCP_SERVER_DESCRIPTION
-  icons: [{ src: 'https://example.com/icon.png', sizes: ['48x48'], mimeType: 'image/png' }],
-  instructions: 'Use shortcut alpha for the most common case.', // session-level context
+  name: 'usajobs-mcp-server',
+  title: 'usajobs-mcp-server',             // same hyphenated name as `name`, never Title Case
+  instructions: buildInstructions(gates),  // session-level context
+  tools: buildToolDefinitions(gates),
+  // …
 });
 ```
 
-`instructions` is optional server-level orientation, sent on every `initialize` as session-level context. Use it for deployment guidance (connection aliases, regional notes, scope hints) instead of repeating the same context across tool descriptions. Client adoption is uneven, but there's no downside when set.
+`instructions` is optional server-level orientation, sent on every `initialize` as session-level context. Use it for what holds across tools instead of repeating the same context in each description. Client adoption is uneven, but there's no downside when set. `description` comes from `package.json`, and `createApp()` gets no `websiteUrl`.
 
 ### Session posture and shutdown
 
-Two more `createApp()` options shape how the server runs rather than how it presents itself:
+More `createApp()` options shape how the server runs rather than how it presents itself:
 
 ```ts
 await createApp({
   sessionMode: 'stateless',          // or { default: 'stateful', require: 'stateful' }
-  setup(core) { startMyWatcher(core.config); },
-  async teardown() { await stopMyWatcher(); },
+  setup(core) {
+    getServerConfig();               // for its error: a bad value stops startup here
+    initCodeLists(initUsajobsClient(core.config.mcpServerVersion));
+  },
+  async teardown() {
+    await disposeCodeLists();        // first, since its loads wait in the client's queue
+    disposeUsajobsClient();
+  },
 });
 ```
 
@@ -204,38 +236,26 @@ Handlers throw — the framework catches, classifies, and formats.
 **Recommended: typed error contract.** Declare `errors: [{ reason, code, when, recovery, retryable?, severity?, thrownBy? }]` on `tool()` / `resource()` to receive `ctx.fail(reason, …)` typed against the reason union. TypeScript catches typos at compile time, `data.reason` is auto-populated for observability, linter enforces conformance against the handler body. `recovery` is required (≥ 5 words, lint-validated) — the single source of truth for the agent's next move. The framework puts it on the wire whenever a failure carrying that `reason` arrives without a hint — a bare `ctx.fail('reason')` or a service throw with `data: { reason }` — as `data.recovery.hint`, mirrored into `content[]` text unless the message already contains it verbatim; override with an explicit `{ recovery: { hint: '...' } }` when dynamic runtime context matters. A declared `retryable` reaches the same failures the same way, as `data.retryable`, unless the throw sets its own. Every error envelope also carries `data.requestId`, the id the server's log records for that call carry, and `content[]` closes with `(reason … · request <id>)`. Mark an entry the service layer throws with `thrownBy: 'service'` so `error-contract-unthrown` skips it — lint-only metadata, nothing at runtime reads it. Baseline codes (`InternalError`, `ServiceUnavailable`, `Timeout`, `ValidationError`, `SerializationError`, `RequestCancelled`) bubble freely and don't need declaring.
 
 ```ts
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-
 errors: [
-  { reason: 'no_match', code: JsonRpcErrorCode.NotFound,
-    when: 'No item matched the query',
-    recovery: 'Broaden the query or check the spelling and try again.' },
+  { reason: 'upstream_unavailable', code: JsonRpcErrorCode.ServiceUnavailable,
+    when: 'The agencies, series, or pay_plans list has not loaded yet, and USAJOBS did not send it.',
+    recovery: 'Wait about a minute, then repeat this call; the hiring_paths, grades, and statuses topics work meanwhile.',
+    retryable: true, thrownBy: 'service' },
+  { reason: 'invalid_cursor', code: JsonRpcErrorCode.ValidationError,
+    when: 'The cursor cannot be read, or came from another topic or filter.',
+    recovery: 'Repeat the call without cursor, or pass next_cursor unchanged with the same topic and filter.',
+    retryable: false },
 ],
-async handler(input, ctx) {
-  const item = await db.find(input.id);
-  if (!item) throw ctx.fail('no_match', `No item ${input.id}`);
-  return item;
+async handler({ cursor }, ctx) {
+  const after = cursor === undefined ? undefined : decodeCursor(cursor, query);
+  if (after?.ok === false) throw ctx.fail('invalid_cursor', after.problem);
+  // …
 }
 ```
 
 **Declare contracts inline on each tool.** The contract is part of the tool's public surface — one file should give the full picture. Don't extract a shared `errors[]` constant; per-tool repetition is the intended cost of locality.
 
-**Fallback (no contract entry fits):** throw via factories or plain `Error`.
-
-```ts
-// Error factories — explicit code
-import { notFound, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
-throw notFound('Item not found', { itemId });
-throw serviceUnavailable('API unavailable', { url }, { cause: err });
-
-// Plain Error — framework auto-classifies from message patterns
-throw new Error('Item not found');           // → NotFound
-throw new Error('Invalid query format');     // → ValidationError
-
-// McpError — when no factory exists for the code
-import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
-throw new McpError(JsonRpcErrorCode.InitializationFailed, 'Connection failed', { pool: 'primary' });
-```
+**Services throw through the helpers in `services/usajobs/upstream-errors.ts`:** `upstreamUnavailable()` carries the reason that tools declare, and `outOfTime()` one that no tool does. Elsewhere, when no contract entry fits, use a factory from `@cyanheads/mcp-ts-core/errors` (`notFound(message, data?, { cause }?)`, `serviceUnavailable()`, …), `McpError` for a code without a factory, or a plain `Error`, which the framework classifies by its message.
 
 See framework CLAUDE.md and the `api-errors` skill for the full auto-classification table, all available factories, and the contract reference.
 
@@ -249,16 +269,22 @@ src/
   config/
     server-config.ts                    # Server-specific env vars (Zod schema)
   services/
-    [domain]/
-      [domain]-service.ts               # Domain service (init/accessor pattern)
-      types.ts                          # Domain types
+    usajobs/                            # HTTP client, deadline, raw schemas, upstream errors
+    reference/                          # Code lists, fixed tables, resolvers, reference topics
+    announcements/                      # The normalized announcement, its text, filters, sort orders
+    windows/                            # Resumable reads of one scope and date window
+    openings/                           # The snapshot, where a search reads from, the search itself
+    history/                            # Reading a past window, counting and paging it
+    canvas-bridge/                      # Staging history results as SQL tables
   mcp-server/
-    tools/definitions/
-      [tool-name].tool.ts               # Tool definitions
-    resources/definitions/
-      [resource-name].resource.ts       # Resource definitions
-    prompts/definitions/
-      [prompt-name].prompt.ts           # Prompt definitions
+    server-instructions.ts              # buildInstructions(gates)
+    tools/
+      shared/                           # Input fields, codes, paging, attribution, the announcement row
+      definitions/
+        index.ts                        # buildToolDefinitions(gates)
+        [tool-name].tool.ts             # Tool definitions, without the usajobs prefix
+tests/                                  # Mirrors src/, with helpers/ for the fake upstream and clock
+docs/design.md                          # The specification
 ```
 
 ---
@@ -267,10 +293,11 @@ src/
 
 | What | Convention | Example |
 |:-----|:-----------|:--------|
-| Files | kebab-case with suffix | `search-docs.tool.ts` |
-| Tool/resource/prompt names | snake_case | `search_docs` |
-| Directories | kebab-case | `src/services/doc-search/` |
-| Descriptions | Single string or template literal, no `+` concatenation | `'Search items by query and filter.'` |
+| Files | kebab-case with suffix | `list-reference.tool.ts` |
+| Tool names | snake_case, `usajobs_` prefix | `usajobs_list_reference` |
+| Tool inputs and outputs | snake_case, except the framework's `totalCount` | `next_cursor` |
+| Directories | kebab-case | `src/services/reference/` |
+| Descriptions | Single string or template literal, no `+` concatenation | `'The matching entries, in code order.'` |
 
 ---
 
@@ -413,8 +440,11 @@ security: false                            # optional — true ONLY for a source
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 
-// Server's own code — via path alias
-import { getMyService } from '@/services/my-domain/my-service.js';
+// This server's own code — by relative path between files in src/
+import { Deadline } from '../../../services/usajobs/deadline.js';
+
+// — and via the path alias from src/index.ts and tests/
+import { initUsajobsClient } from '@/services/usajobs/usajobs-client.js';
 ```
 
 ---
