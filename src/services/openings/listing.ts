@@ -11,6 +11,7 @@ import {
 } from '../announcements/announcement.js';
 import { rank } from '../announcements/rank.js';
 import { matchesEveryWord, toWords } from '../announcements/word-match.js';
+import { CUSTOM_PATH } from '../reference/hiring-paths.js';
 import type { SeriesFromTitles } from '../reference/resolve.js';
 
 /** Every open announcement, as of one moment. */
@@ -27,7 +28,7 @@ export interface Listing {
  * A custom announcement never does: it is not a public vacancy.
  */
 export function isOpening(announcement: StoredAnnouncement, day: string): boolean {
-  return isOpenOn(announcement, day) && !announcement.openTo.includes('custom');
+  return isOpenOn(announcement, day) && !announcement.openTo.includes(CUSTOM_PATH);
 }
 
 /** How many open announcements have each code. A code with none is absent. */

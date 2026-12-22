@@ -29,6 +29,9 @@ export const PUBLIC_PATH = 'public';
 /** Open to the hiring agency's own staff. */
 export const INTERNAL_PATH = 'fed-internal-search';
 
+/** An announcement that is not a public vacancy. */
+export const CUSTOM_PATH = 'custom';
+
 /** When the table was last checked against OPM's page, as `YYYY-MM-DD`. */
 export const HIRING_PATHS_CHECKED_ON = '2026-12-22';
 
@@ -142,7 +145,7 @@ export const HIRING_PATHS: readonly HiringPath[] = [
     whoCanApply: 'If you fall under certain hiring authorities, you can apply.',
   },
   {
-    code: 'custom',
+    code: CUSTOM_PATH,
     label: 'Custom announcement',
     note: 'Not a public vacancy. usajobs_search_openings leaves it out; usajobs_search_history counts it.',
   },

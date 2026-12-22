@@ -12,6 +12,7 @@ import { OpeningsLoad } from '@/services/openings/openings-load.js';
 import { Deadline } from '@/services/usajobs/deadline.js';
 import { errorOf, resultOf, type Tracked, track } from '../../helpers/clock.js';
 import {
+  clockTo,
   HOUR,
   MINUTE,
   NOON,
@@ -46,9 +47,6 @@ function run(load: OpeningsLoad, onPage: () => void = () => {}): Run {
   const tracked = track(promise);
   return Object.assign(tracked, { owner, promise });
 }
-
-/** Moves the clock to this many milliseconds after noon. */
-const clockTo = (ms: number) => vi.advanceTimersByTimeAsync(NOON + ms - Date.now());
 
 /** Asks for one record, as a tool call does, and answers after `takesMs`. */
 async function callerRequest(takesMs: number): Promise<void> {

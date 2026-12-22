@@ -29,6 +29,7 @@ import {
 import { getCodeLists } from '../../../services/reference/code-lists.js';
 import type { CodeNames } from '../../../services/reference/code-names.js';
 import {
+  CUSTOM_PATH,
   HIRING_PATH_ALIASES,
   HIRING_PATHS,
   INTERNAL_PATH,
@@ -59,6 +60,7 @@ import {
   hashQuery,
   nextCursorField,
   type QueryParts,
+  renderNextCursor,
 } from '../shared/cursor.js';
 import {
   byParameter,
@@ -86,8 +88,8 @@ const REFUSED_PATHS: ReadonlyMap<unknown, string> = new Map([
     `${INTERNAL_PATH} is not a value of hiring_paths. Pass the agency the applicant works for as current_agency.`,
   ],
   [
-    'custom',
-    'custom is not a value of hiring_paths. Custom announcements are not public vacancies, and this search leaves them out.',
+    CUSTOM_PATH,
+    `${CUSTOM_PATH} is not a value of hiring_paths. Custom announcements are not public vacancies, and this search leaves them out.`,
   ],
 ]);
 
@@ -500,7 +502,7 @@ function render({
           )
           .join('; '),
       }),
-    cursor !== undefined && `Next page: cursor \`${cursor}\``,
+    cursor !== undefined && renderNextCursor(cursor),
   ]
     .filter(Boolean)
     .join('\n\n');

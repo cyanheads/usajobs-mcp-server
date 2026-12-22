@@ -7,13 +7,9 @@
 
 import type { Announcement } from '../announcements/announcement.js';
 import { todayEastern } from '../usajobs/eastern-date.js';
-import {
-  isOutOfTime,
-  isUpstreamUnavailable,
-  upstreamUnavailable,
-} from '../usajobs/upstream-errors.js';
+import { isOutOfTime, isUpstreamUnavailable } from '../usajobs/upstream-errors.js';
 import type { RequestOptions } from '../usajobs/usajobs-client.js';
-import type { PageProgress } from '../windows/page-progress.js';
+import { type PageProgress, progressAtTimeout } from '../windows/page-progress.js';
 import type { ScopePair } from '../windows/scope-pairs.js';
 import { getWindowStore } from '../windows/window-store.js';
 
@@ -96,13 +92,7 @@ export async function readHistory(
     const byYear = pair && others.length === 0 && (await countByYear(pair, dates, options));
     return { state: 'too_broad', ...(byYear || { readAt, counts: withTotals(windows, totals) }) };
   } catch (error) {
-    if (!isOutOfTime(error)) throw error;
-    if (!reading.advanced) {
-      // Repeating the call at once would only stall the same way.
-      throw upstreamUnavailable('USAJOBS sent nothing in the time this call has.', {}, error);
-    }
-    const { pagesRead, pagesTotal } = reading;
-    return { state: 'incomplete', pagesRead, pagesTotal };
+    return { state: 'incomplete', ...progressAtTimeout(error, reading) };
   }
 }
 

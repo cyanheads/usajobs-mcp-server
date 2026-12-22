@@ -14,6 +14,7 @@ import {
   type Place,
   toAnnualPay,
 } from '../announcements/announcement.js';
+import { yearOf } from '../history/history-plan.js';
 import type { CodeNames } from '../reference/code-names.js';
 import { findHiringPath, PUBLIC_PATH } from '../reference/hiring-paths.js';
 import type { HistoryResult } from './canvas-bridge.js';
@@ -290,7 +291,7 @@ const announcements = defineTable<AnnouncementEntry>(
       name: 'open_year',
       type: 'INTEGER',
       description: 'The year of opens.',
-      value: ({ row }) => Number(row.opens.slice(0, 4)),
+      value: ({ row }) => yearOf(row.opens),
     },
     {
       name: 'location_count',

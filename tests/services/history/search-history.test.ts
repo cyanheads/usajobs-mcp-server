@@ -9,7 +9,7 @@ import type { FilterQuery } from '@/services/announcements/filters.js';
 import { explainCoverage, explainTooBroad } from '@/services/history/history-notices.js';
 import { type HistorySearch, searchHistory } from '@/services/history/search-history.js';
 import type { ScopePair } from '@/services/windows/scope-pairs.js';
-import { lettered, location, NAMES } from '../../helpers/announcements.js';
+import { gs, lettered, location, NAMES } from '../../helpers/announcements.js';
 import type { AnnouncementRecord } from '../../helpers/usajobs-records.js';
 
 type Records = Readonly<Record<string, Partial<AnnouncementRecord>>>;
@@ -34,7 +34,6 @@ function search(
 
 const oregon = { positionlocations: [location('Astoria', 'Oregon')] };
 const georgia = { positionlocations: [location('Savannah', 'Georgia')] };
-const gs = (grade: string) => ({ payScale: 'GS', minimumGrade: grade, maximumGrade: grade });
 
 describe('a page', () => {
   const records: Records = {

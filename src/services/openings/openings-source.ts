@@ -7,9 +7,8 @@
 
 import { type FilterQuery, toArchiveScope } from '../announcements/filters.js';
 import { todayEastern } from '../usajobs/eastern-date.js';
-import { isOutOfTime, upstreamUnavailable } from '../usajobs/upstream-errors.js';
 import type { RequestOptions } from '../usajobs/usajobs-client.js';
-import type { PageProgress } from '../windows/page-progress.js';
+import { type PageProgress, progressAtTimeout } from '../windows/page-progress.js';
 import { MAX_SCOPE_PAIRS, type ScopePair, toScopePairs } from '../windows/scope-pairs.js';
 import { getWindowStore } from '../windows/window-store.js';
 import type { Listing } from './listing.js';
@@ -97,12 +96,6 @@ async function readScope(
     const openings = { asOf: new Date(readAt).toISOString(), rows, skipped };
     return { state: 'ready', openings, isScoped: true, refreshing: false };
   } catch (error) {
-    if (!isOutOfTime(error)) throw error;
-    if (!reading.advanced) {
-      // Repeating the call at once would only stall the same way.
-      throw upstreamUnavailable('USAJOBS sent nothing in the time this call has.', {}, error);
-    }
-    const { pagesRead, pagesTotal } = reading;
-    return { state: 'loading', reading: 'scope', pagesRead, pagesTotal };
+    return { state: 'loading', reading: 'scope', ...progressAtTimeout(error, reading) };
   }
 }

@@ -22,6 +22,10 @@ export interface PageRequest {
   readonly query: Readonly<Record<string, string>>;
 }
 
+/** Whether a request is for the listing of every open announcement, and not for one scope. */
+export const isListing = ({ query }: PageRequest) =>
+  !['HiringAgencyCodes', 'HiringDepartmentCodes', 'PositionSeries'].some((name) => name in query);
+
 export interface Archive {
   /** The requests cancelled before they had an answer. */
   readonly cancelled: readonly PageRequest[];

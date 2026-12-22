@@ -28,6 +28,9 @@ export const SECOND = 1000;
 export const MINUTE = 60 * SECOND;
 export const HOUR = 60 * MINUTE;
 
+/** Moves the fake clock to this many milliseconds after {@link NOON}. */
+export const clockTo = (ms: number) => vi.advanceTimersByTimeAsync(NOON + ms - Date.now());
+
 /** The windows, newest first: how many days before today each ends, and a day inside it on 2026-12-22. */
 const WINDOWS = {
   A: { endsDaysAgo: 0, opens: '2026-12-20' },

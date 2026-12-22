@@ -18,6 +18,7 @@ import { Deadline } from '@/services/usajobs/deadline.js';
 import { resultOf } from '../../helpers/clock.js';
 import {
   type Call,
+  clockTo,
   HOUR,
   MINUTE,
   NOON,
@@ -43,7 +44,6 @@ const recovered = () => {
   archive.instead = () => undefined;
 };
 
-const clockTo = (ms: number) => vi.advanceTimersByTimeAsync(NOON + ms - Date.now());
 const answerOf = ({ result }: Call) => (result?.status === 'fulfilled' ? result.value : undefined);
 const names = (since = 0) => archive.requests.slice(since).map(pageName);
 

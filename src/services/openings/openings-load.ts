@@ -28,9 +28,6 @@ const WINDOWS: readonly (readonly [end: number, start?: number])[] = [
   [113],
 ];
 
-/** Rows on every page but a query's last. USAJOBS sets it. */
-const PAGE_ROWS = 500;
-
 /** How many pages are read at once. The client's queue has room for four, so callers always find a place. */
 const PAGES_AT_ONCE = { awaited: 3, alone: 2, besideCallers: 1 } as const;
 
@@ -228,11 +225,8 @@ class LoadWindow {
     this.reader = reader;
   }
 
-  /** Pages still to come, at least one until the last is in. Unknown before the first. */
   get pagesLeft(): number | undefined {
-    const { complete, pages, total } = this.reader;
-    if (complete) return 0;
-    return total === undefined ? undefined : Math.max(1, Math.ceil(total / PAGE_ROWS) - pages);
+    return this.reader.pagesLeft;
   }
 
   get isQueued(): boolean {

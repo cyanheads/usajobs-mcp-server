@@ -14,6 +14,7 @@ import { SnapshotFile } from '@/services/openings/snapshot-file.js';
 import { rawAnnouncementSchema } from '@/services/usajobs/raw-schemas.js';
 import { until } from '../../helpers/clock.js';
 import {
+  clockTo,
   HOUR,
   NOON,
   openingIn,
@@ -27,7 +28,6 @@ import { type AnnouncementRecord, announcement } from '../../helpers/usajobs-rec
 const openings = useOpenings();
 const { answerAtOnce, archive, ask, finish, load, open, started } = openings;
 
-const clockTo = (ms: number) => vi.advanceTimersByTimeAsync(NOON + ms - Date.now());
 const filePath = () => join(openings.directory, 'openings.json.gz');
 
 /** Saves a copy as another process would, as of this many milliseconds after noon. */

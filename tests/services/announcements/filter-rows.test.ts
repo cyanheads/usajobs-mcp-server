@@ -14,7 +14,7 @@ import {
   type Relaxation,
 } from '@/services/announcements/filter-rows.js';
 import type { FilterQuery } from '@/services/announcements/filters.js';
-import { inSeries, lettered, location, NAMES } from '../../helpers/announcements.js';
+import { gs, inSeries, lettered, location, NAMES } from '../../helpers/announcements.js';
 import type { AnnouncementRecord } from '../../helpers/usajobs-records.js';
 
 describe('outcomes', () => {
@@ -43,7 +43,6 @@ describe('outcomes', () => {
 const oregon = { positionlocations: [location('Astoria', 'Oregon')] };
 const georgia = { positionlocations: [location('Savannah', 'Georgia')] };
 const negotiable = { positionlocations: [location('Location Negotiable After Selection', null)] };
-const gs = (grade: string) => ({ payScale: 'GS', minimumGrade: grade, maximumGrade: grade });
 const wg = (grade: string) => ({ payScale: 'WG', minimumGrade: grade, maximumGrade: grade });
 
 describe('one pass over the rows', () => {

@@ -6,6 +6,7 @@
  */
 
 import { logger, requestContextService, withExtra } from '@cyanheads/mcp-ts-core/utils';
+import { messageOf } from '../message-of.js';
 import type { Deadline } from '../usajobs/deadline.js';
 import { todayEastern } from '../usajobs/eastern-date.js';
 import type { UsajobsClient } from '../usajobs/usajobs-client.js';
@@ -240,7 +241,7 @@ export class OpeningsSnapshot {
       logger.warning(
         'Could not load the open announcements',
         withExtra(context, {
-          cause: error instanceof Error ? error.message : String(error),
+          cause: messageOf(error),
           servingOldListing: this.#held !== undefined,
           ...attempt.load.progress,
         }),

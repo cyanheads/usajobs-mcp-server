@@ -11,8 +11,8 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { describe, expect, it, vi } from 'vitest';
 import { searchOpeningsTool } from '@/mcp-server/tools/definitions/search-openings.tool.js';
 import { getCodeLists } from '@/services/reference/code-lists.js';
-import { inSeries, location, openTo } from '../helpers/announcements.js';
-import type { PageRequest } from '../helpers/archive.js';
+import { gs, inSeries, location, openTo } from '../helpers/announcements.js';
+import { isListing, type PageRequest } from '../helpers/archive.js';
 import { track } from '../helpers/clock.js';
 import { SECOND } from '../helpers/openings.js';
 import { useServices } from '../helpers/services.js';
@@ -41,8 +41,6 @@ const failed = async (input: Input) => errorIn(await call(input));
 
 const numbersOf = ({ announcements }: Data) =>
   announcements.map(({ control_number }) => Number(control_number));
-const isListing = ({ query }: PageRequest) =>
-  !['HiringAgencyCodes', 'HiringDepartmentCodes', 'PositionSeries'].some((name) => name in query);
 
 const PUBLIC = openTo('The public');
 const VETERANS = openTo('Veterans');
@@ -66,7 +64,6 @@ const recoveryOf = (reason: string) =>
 describe('a scope read live, against the whole listing', () => {
   const oregon = { positionlocations: [location('Astoria', 'Oregon')] };
   const negotiable = { positionlocations: [location('Location Negotiable', null)] };
-  const gs = (grade: string) => ({ payScale: 'GS', minimumGrade: grade, maximumGrade: grade });
   const records = [
     ...[inSeries('1360'), inSeries('0303', '1360'), inSeries('0303')].flatMap((series, s) =>
       [PUBLIC, VETERANS, openTo('The public', 'Veterans')].flatMap((group, g) =>

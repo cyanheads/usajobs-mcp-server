@@ -13,9 +13,6 @@ import type {
 import type { ScopePair } from './scope-pairs.js';
 import { WindowReader } from './window-reader.js';
 
-/** The most records USAJOBS puts on a page. */
-const PAGE_ROWS = 500;
-
 /** A larger window is read as date parts, side by side, because its own pages only come in turn. */
 const SPLIT_ABOVE_ROWS = 1500;
 const DATE_PARTS = 4;
@@ -39,7 +36,7 @@ export interface WindowQuery extends ScopePair, Pick<AnnouncementQuery, 'closesF
 }
 
 /** What is known of a window, whether its pages are being read or it was split. */
-type WindowContents = Omit<WindowReader, 'readPage' | 'rows'>;
+type WindowContents = Omit<WindowReader, 'pagesLeft' | 'readPage' | 'rows'>;
 
 /** Takes the reader's place once date parts have replaced a window. */
 interface Split extends WindowContents {
@@ -79,11 +76,10 @@ export class Window {
 
   /** Pages still to come. Infinite until the first page gives the total. */
   get pagesLeft(): number {
-    const { complete, pages, total } = this.#contents;
-    if (complete) return 0;
-    if (total === undefined) return Number.POSITIVE_INFINITY;
-    // A total from before the latest announcements were posted can fall short.
-    return Math.max(1, Math.ceil(total / PAGE_ROWS) - pages);
+    const reader = this.#contents;
+    // A split window is done with its own pages.
+    if (!(reader instanceof WindowReader)) return 0;
+    return reader.pagesLeft ?? Number.POSITIVE_INFINITY;
   }
 
   /** Whether it is time to read it again. Not while a call is still reading the rest of it. */

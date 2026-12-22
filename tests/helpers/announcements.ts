@@ -49,6 +49,13 @@ export function inSeries(...codes: string[]) {
   return { jobcategories: codes.map((series) => ({ series })) };
 }
 
+/** One GS grade, at both ends of the range. */
+export const gs = (grade: string) => ({
+  payScale: 'GS',
+  minimumGrade: grade,
+  maximumGrade: grade,
+});
+
 const AGENCIES = new Map([
   ['QX', { label: 'Department of Invented Affairs', acronym: 'DIVA' }],
   ['QXHB', { label: 'Harbor Lights Administration', acronym: 'HLA' }],

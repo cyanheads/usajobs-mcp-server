@@ -13,6 +13,7 @@ import {
   searchOpenings,
 } from '@/services/openings/search-openings.js';
 import {
+  gs,
   inSeries,
   lettered,
   location,
@@ -58,7 +59,6 @@ function search(
 const oregon = { positionlocations: [location('Astoria', 'Oregon')] };
 const georgia = { positionlocations: [location('Savannah', 'Georgia')] };
 const negotiable = { positionlocations: [location('Location Negotiable After Selection', null)] };
-const gs = (grade: string) => ({ payScale: 'GS', minimumGrade: grade, maximumGrade: grade });
 
 describe('groups', () => {
   const tides = { hiringAgencyCode: 'QXTB' };

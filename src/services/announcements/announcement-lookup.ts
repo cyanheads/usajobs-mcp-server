@@ -8,6 +8,7 @@
 
 import { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { logger, withExtra } from '@cyanheads/mcp-ts-core/utils';
+import { messageOf } from '../message-of.js';
 import { Deadline } from '../usajobs/deadline.js';
 import type { RawAnnouncementText } from '../usajobs/raw-schemas.js';
 import { isOutOfTime, upstreamUnavailable } from '../usajobs/upstream-errors.js';
@@ -146,7 +147,7 @@ async function lookUp(selector: AnnouncementSelector, options: RequestOptions): 
     if (deadline.signal.aborted && !deadline.expired) throw error;
     logger.warning(
       'Returning a USAJOBS announcement without its text',
-      withExtra(context, { cause: error instanceof Error ? error.message : String(error) }),
+      withExtra(context, { cause: messageOf(error) }),
     );
     const canRetry = !(error instanceof McpError && error.data?.retryable === false);
     return { found: 'one', announcement, selector, text: { status: 'unavailable', canRetry } };

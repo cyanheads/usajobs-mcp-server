@@ -24,6 +24,7 @@ import {
   encodeCursor,
   hashQuery,
   nextCursorField,
+  renderNextCursor,
 } from '../shared/cursor.js';
 import { blankAsUnset, type ChoiceAliases, choice } from '../shared/input-edges.js';
 import { pageLimit } from '../shared/page-limit.js';
@@ -191,7 +192,7 @@ export function buildListReferenceTool({ clampLimits }: Pick<ToolGates, 'clampLi
 
     format({ entries, next_cursor }) {
       const lines = entries.length > 0 ? entries.map(renderEntry) : ['No entries.'];
-      if (next_cursor !== undefined) lines.push('', `Next page: cursor \`${next_cursor}\``);
+      if (next_cursor !== undefined) lines.push('', renderNextCursor(next_cursor));
       return [{ type: 'text', text: lines.join('\n') }];
     },
   });

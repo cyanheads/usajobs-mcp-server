@@ -53,6 +53,7 @@ import {
   encodeCursor,
   hashQuery,
   nextCursorField,
+  renderNextCursor,
 } from '../shared/cursor.js';
 import {
   byParameter,
@@ -601,7 +602,7 @@ function render(output: Output): string {
       }),
     ...announcements.map(renderAnnouncementRow),
     status === 'complete' && announcements.length === 0 && 'No announcements.',
-    cursor !== undefined && `Next page: cursor \`${cursor}\``,
+    cursor !== undefined && renderNextCursor(cursor),
   ]
     .filter(Boolean)
     .join('\n\n');

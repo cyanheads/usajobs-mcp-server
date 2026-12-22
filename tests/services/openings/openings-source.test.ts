@@ -11,7 +11,7 @@ import type { FilterQuery } from '@/services/announcements/filters.js';
 import { findOpenings, type OpeningsSource } from '@/services/openings/openings-source.js';
 import { Deadline } from '@/services/usajobs/deadline.js';
 import { inSeries, openTo } from '../../helpers/announcements.js';
-import type { PageRequest } from '../../helpers/archive.js';
+import { isListing } from '../../helpers/archive.js';
 import { track, until } from '../../helpers/clock.js';
 import { HOUR, MINUTE, NOON, SECOND } from '../../helpers/openings.js';
 import { useServices } from '../../helpers/services.js';
@@ -49,8 +49,6 @@ const numbered = (from: number, count: number, record: Partial<AnnouncementRecor
     sparseAnnouncement({ usajobsControlNumber: from + index, ...record }),
   );
 
-const isListing = ({ query }: PageRequest) =>
-  !['HiringAgencyCodes', 'HiringDepartmentCodes', 'PositionSeries'].some((name) => name in query);
 /** The scopes asked for, without the dates every one has. */
 const scopesAsked = () =>
   archive.requests

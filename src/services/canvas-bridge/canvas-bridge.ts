@@ -10,6 +10,7 @@ import type { CanvasInstance, DataCanvas } from '@cyanheads/mcp-ts-core/canvas';
 import { configurationError } from '@cyanheads/mcp-ts-core/errors';
 import type { Applied } from '../../mcp-server/tools/shared/attribution.js';
 import type { Announcement } from '../announcements/announcement.js';
+import { messageOf } from '../message-of.js';
 import type { CodeNames } from '../reference/code-names.js';
 import { namesDataset, newDatasetName, toDatasetName } from './dataset-name.js';
 import {
@@ -81,7 +82,7 @@ export class CanvasBridge {
       if (canvas) await dropTables(canvas, name).catch(() => undefined);
       ctx.signal.throwIfAborted();
       ctx.log.warning('A history result could not be staged as SQL tables.', {
-        error: error instanceof Error ? error.message : String(error),
+        error: messageOf(error),
         announcements: result.rows.length,
       });
       return;

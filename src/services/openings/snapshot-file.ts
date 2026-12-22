@@ -15,6 +15,7 @@ import { gunzip, gzip } from 'node:zlib';
 import { z } from '@cyanheads/mcp-ts-core';
 import { logger, type RequestContext, withExtra } from '@cyanheads/mcp-ts-core/utils';
 import { storedAnnouncementSchema, withSearchText } from '../announcements/announcement.js';
+import { messageOf } from '../message-of.js';
 import type { Listing } from './listing.js';
 
 const FILE_NAME = 'openings.json.gz';
@@ -159,8 +160,4 @@ function identify({ ino, mtimeMs, size }: Stats): string {
 
 function isMissing(error: unknown): boolean {
   return error instanceof Error && 'code' in error && error.code === 'ENOENT';
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

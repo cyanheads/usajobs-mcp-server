@@ -33,6 +33,11 @@ export const nextCursorField = z
   .optional()
   .describe('Send it as cursor to get the next page. Left out on the last page.');
 
+/** `next_cursor` in `content[]`. */
+export function renderNextCursor(cursor: string): string {
+  return `Next page: cursor \`${cursor}\``;
+}
+
 /** The place of the last row returned. */
 export interface CursorPosition {
   /** What settles ties in the sort: a control number, or a code. */

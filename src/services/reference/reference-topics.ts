@@ -19,7 +19,7 @@ import {
   findAgency,
 } from './code-lists.js';
 import { GS_GRADE_RANGES, GS_GRADES_CHECKED_ON, type GsGradeRange } from './gs-grades.js';
-import { HIRING_PATHS, HIRING_PATHS_CHECKED_ON } from './hiring-paths.js';
+import { CUSTOM_PATH, HIRING_PATHS, HIRING_PATHS_CHECKED_ON } from './hiring-paths.js';
 import {
   findByWords,
   type Resolution,
@@ -106,7 +106,7 @@ export async function findReferences(
           ...entry,
           // The listing leaves these out, so it can't say how many there are.
           ...(counts &&
-            entry.code !== 'custom' && { openAnnouncements: counts.get(entry.code) ?? 0 }),
+            entry.code !== CUSTOM_PATH && { openAnnouncements: counts.get(entry.code) ?? 0 }),
         })),
         retrievedAt: HIRING_PATHS_CHECKED_ON,
         ...(openings && { countsAsOf: openings.asOf }),

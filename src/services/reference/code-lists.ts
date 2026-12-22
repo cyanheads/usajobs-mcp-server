@@ -6,6 +6,7 @@
  */
 
 import { logger, requestContextService, withExtra } from '@cyanheads/mcp-ts-core/utils';
+import { messageOf } from '../message-of.js';
 import { Deadline } from '../usajobs/deadline.js';
 import type { RawCode } from '../usajobs/raw-schemas.js';
 import { isOutOfTime, upstreamUnavailable } from '../usajobs/upstream-errors.js';
@@ -211,7 +212,7 @@ class CachedList {
         logger.warning(
           'Could not load a USAJOBS code list',
           withExtra(context, {
-            cause: error instanceof Error ? error.message : String(error),
+            cause: messageOf(error),
             servingOldCopy: this.copy !== undefined,
           }),
         );

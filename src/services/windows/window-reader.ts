@@ -16,6 +16,9 @@ import type {
   UsajobsClient,
 } from '../usajobs/usajobs-client.js';
 
+/** The most records USAJOBS puts on a page. */
+const PAGE_ROWS = 500;
+
 /** One page as it was read. */
 export interface PageRead {
   /** `Date.now()` when it was requested. */
@@ -75,6 +78,15 @@ export class WindowReader {
 
   get complete(): boolean {
     return this.#next === undefined;
+  }
+
+  /** Pages still to come, at least one until the last is in. Undefined until the first gives the total. */
+  get pagesLeft(): number | undefined {
+    if (this.complete) return 0;
+    // A total from before the latest announcements were posted can fall short.
+    return this.#total === undefined
+      ? undefined
+      : Math.max(1, Math.ceil(this.#total / PAGE_ROWS) - this.pages);
   }
 
   /** `Date.now()` when the first page was requested. Undefined until one has been read. */
