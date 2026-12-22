@@ -66,7 +66,7 @@ const EMPHASIS: ReadonlyMap<string, string> = new Map(
 
 const LINK_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:', 'mailto:']);
 
-/** Real announcements reach 17. The parser's time grows with the square of the depth. */
+/** Real announcements reach 17. */
 const MAX_DEPTH = 100;
 
 const BLANK_LINE = '\n\n';

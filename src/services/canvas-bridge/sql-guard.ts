@@ -1,7 +1,7 @@
 /**
- * @fileoverview Refuses a few functions, beyond those the framework's SQL gate refuses, so that
- * the staged data decides what a query takes. It reads the engine's parse of the statement, so
- * quotes, case, and comments around a name make no difference.
+ * @fileoverview Refuses functions whose result isn't in proportion to the staged data, and a few
+ * that no query over it needs. It reads the engine's parse of the statement, so quotes, case, and
+ * comments around a name make no difference.
  * @module services/canvas-bridge/sql-guard
  */
 
@@ -19,28 +19,23 @@ interface Refusal {
   readonly why: string;
 }
 
-/**
- * An argument sets the size of what these build, or how a text in it is nested, and not how much
- * data goes in. For `format` and `printf` it is in the format text.
- */
-const UNBOUNDED = 'because nothing limits the size of what it builds';
+/** An argument sets the size of what these build. For `format` and `printf` it is in the format text. */
+const OUT_OF_PROPORTION = 'because a result here has to stay in proportion to the data';
 
 const LONG_TEXTS: Refusal = {
-  why: 'because its cost grows with the square of the length of its texts',
+  why: 'because it is meant for short texts',
   instead: 'jaro_winkler_similarity(…) compares two texts as well.',
 };
-const IDLE: Refusal = {
-  why: 'because it only waits, and other queries wait for their turn meanwhile',
-};
+const IDLE: Refusal = { why: 'because it only waits' };
 /** In FROM these give rows a batch at a time, within the deadline and the row limit. */
 const rowSource = (name: string): Refusal => ({
-  why: UNBOUNDED,
+  why: OUT_OF_PROPORTION,
   only: 'outside FROM',
   instead: `It works in FROM: SELECT … FROM ${name}(…).`,
 });
 /** In FROM these are macros of the engine, which call functions that are refused here. */
 const HISTOGRAM_TABLE: Refusal = {
-  why: UNBOUNDED,
+  why: OUT_OF_PROPORTION,
   only: 'in FROM',
   instead: 'histogram(…) works in the SELECT list, where it counts each value.',
 };
@@ -49,27 +44,27 @@ const REFUSALS: ReadonlyMap<unknown, Refusal> = new Map<string, Refusal>([
   [
     'approx_top_k',
     {
-      why: UNBOUNDED,
+      why: OUT_OF_PROPORTION,
       instead: 'Count with GROUP BY, and take the first with ORDER BY and LIMIT.',
     },
   ],
-  ['array_resize', { why: UNBOUNDED }],
-  ['bitstring', { why: UNBOUNDED }],
-  ['bitstring_agg', { why: UNBOUNDED }],
-  ['combine_aggr', { why: UNBOUNDED }],
-  ['equi_width_bins', { why: UNBOUNDED }],
-  ['format', { why: UNBOUNDED }],
+  ['array_resize', { why: OUT_OF_PROPORTION }],
+  ['bitstring', { why: OUT_OF_PROPORTION }],
+  ['bitstring_agg', { why: OUT_OF_PROPORTION }],
+  ['combine_aggr', { why: OUT_OF_PROPORTION }],
+  ['equi_width_bins', { why: OUT_OF_PROPORTION }],
+  ['format', { why: OUT_OF_PROPORTION }],
   ['generate_series', rowSource('generate_series')],
   ['histogram', HISTOGRAM_TABLE],
   ['histogram_values', HISTOGRAM_TABLE],
-  ['json_pretty', { why: UNBOUNDED }],
-  ['list_resize', { why: UNBOUNDED }],
-  ['lpad', { why: UNBOUNDED }],
-  ['printf', { why: UNBOUNDED }],
+  ['json_pretty', { why: OUT_OF_PROPORTION }],
+  ['list_resize', { why: OUT_OF_PROPORTION }],
+  ['lpad', { why: OUT_OF_PROPORTION }],
+  ['printf', { why: OUT_OF_PROPORTION }],
   ['range', rowSource('range')],
-  ['repeat', { why: UNBOUNDED }],
-  ['rpad', { why: UNBOUNDED }],
-  ['variant_bytes_to_variant', { why: UNBOUNDED }],
+  ['repeat', { why: OUT_OF_PROPORTION }],
+  ['rpad', { why: OUT_OF_PROPORTION }],
+  ['variant_bytes_to_variant', { why: OUT_OF_PROPORTION }],
 
   ['damerau_levenshtein', LONG_TEXTS],
   ['editdist3', LONG_TEXTS],

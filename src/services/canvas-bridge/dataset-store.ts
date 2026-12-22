@@ -21,9 +21,8 @@ export const DATASET_TTL_MS = 6 * 60 * 60_000;
 const RECORD_TTL_SECONDS = (2 * DATASET_TTL_MS) / 1000;
 
 /**
- * What a tenant's datasets may come to. A cached search costs no request to USAJOBS, so without
- * a ceiling one caller in a loop could fill the canvas, and then the disk it spills to. This
- * many rows take under 300 MB of the canvas's default 1 GB.
+ * What a tenant's datasets may come to. This many rows take under 300 MB of the canvas's default
+ * 1 GB.
  */
 const MAX_DATASETS = 200;
 const MAX_ROWS = 2_000_000;

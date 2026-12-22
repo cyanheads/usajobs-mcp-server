@@ -24,32 +24,32 @@ const refusal = (sql: string) =>
     ({ data, message }) => ({ message, reason: data?.reason }),
   );
 
-const UNBOUNDED = 'because nothing limits the size of what it builds';
-const LONG_TEXTS = 'because its cost grows with the square of the length of its texts';
-const IDLE = 'because it only waits, and other queries wait for their turn meanwhile';
+const OUT_OF_PROPORTION = 'because a result here has to stay in proportion to the data';
+const LONG_TEXTS = 'because it is meant for short texts';
+const IDLE = 'because it only waits';
 
 describe('a refused function', () => {
   it.each([
-    ['approx_top_k', '(1, 3)', UNBOUNDED],
-    ['array_resize', '([1, 2], 3)', UNBOUNDED],
-    ['bitstring', "('101', 8)", UNBOUNDED],
-    ['bitstring_agg', '(1, 0, 8)', UNBOUNDED],
-    ['combine_aggr', '(sum(1) EXPORT_STATE, 2)', UNBOUNDED],
+    ['approx_top_k', '(1, 3)', OUT_OF_PROPORTION],
+    ['array_resize', '([1, 2], 3)', OUT_OF_PROPORTION],
+    ['bitstring', "('101', 8)", OUT_OF_PROPORTION],
+    ['bitstring_agg', '(1, 0, 8)', OUT_OF_PROPORTION],
+    ['combine_aggr', '(sum(1) EXPORT_STATE, 2)', OUT_OF_PROPORTION],
     ['damerau_levenshtein', "('tide', 'tied')", LONG_TEXTS],
     ['editdist3', "('tide', 'tied')", LONG_TEXTS],
-    ['format', "('{:>5}', 'x')", UNBOUNDED],
-    ['generate_series', '(1, 3)', UNBOUNDED],
-    ['json_pretty', "('[1]')", UNBOUNDED],
+    ['format', "('{:>5}', 'x')", OUT_OF_PROPORTION],
+    ['generate_series', '(1, 3)', OUT_OF_PROPORTION],
+    ['json_pretty', "('[1]')", OUT_OF_PROPORTION],
     ['levenshtein', "('tide', 'tied')", LONG_TEXTS],
-    ['list_resize', '([1, 2], 3)', UNBOUNDED],
-    ['lpad', "('x', 5, '-')", UNBOUNDED],
+    ['list_resize', '([1, 2], 3)', OUT_OF_PROPORTION],
+    ['lpad', "('x', 5, '-')", OUT_OF_PROPORTION],
     ['pg_sleep', '(0)', IDLE],
-    ['printf', "('%5d', 1)", UNBOUNDED],
-    ['range', '(3)', UNBOUNDED],
-    ['repeat', "('x', 5)", UNBOUNDED],
-    ['rpad', "('x', 5, '-')", UNBOUNDED],
+    ['printf', "('%5d', 1)", OUT_OF_PROPORTION],
+    ['range', '(3)', OUT_OF_PROPORTION],
+    ['repeat', "('x', 5)", OUT_OF_PROPORTION],
+    ['rpad', "('x', 5, '-')", OUT_OF_PROPORTION],
     ['sleep_ms', '(0)', IDLE],
-    ['variant_bytes_to_variant', "('\\x01\\x00\\x00\\x00'::BLOB)", UNBOUNDED],
+    ['variant_bytes_to_variant', "('\\x01\\x00\\x00\\x00'::BLOB)", OUT_OF_PROPORTION],
     ['json_serialize_plan', "('SELECT 1')", 'because it returns how a query would run, not data'],
     ['query', "('SELECT 1')", 'because it runs SQL from a string'],
     [
@@ -67,7 +67,6 @@ describe('a refused function', () => {
     }
   });
 
-  // Its third argument sets how many numbers one value holds. The engine doesn't count them against its memory limit.
   it('is equi_width_bins', async () => {
     expect(await refusal('SELECT equi_width_bins(0, 10, 5, false)')).toMatchObject({
       reason: 'sql_not_allowed',
@@ -107,7 +106,7 @@ describe('a refused function', () => {
     "SELECT repeat('x', 5);",
   ])('is found wherever it is: %s', async (sql) => {
     expect(await refusal(sql)).toEqual({
-      message: `repeat() is refused here, ${UNBOUNDED}.`,
+      message: `repeat() is refused here, ${OUT_OF_PROPORTION}.`,
       reason: 'sql_not_allowed',
     });
   });
@@ -125,7 +124,7 @@ describe('a refused function', () => {
     }
   });
 
-  it('leaves the comparisons whose cost follows the length of their texts', async () => {
+  it('leaves the other comparisons of two texts', async () => {
     const { rows } = await query(
       "SELECT jaro_winkler_similarity('tide', 'tide') AS a, jaro_similarity('tide', 'tide') AS b, jaccard('tide', 'tide') AS c, hamming('tide', 'tied') AS d, mismatches('tide', 'tied') AS e",
     );
@@ -167,7 +166,7 @@ describe('range and generate_series', () => {
     ['generate_series', 'SELECT [n FOR n IN generate_series(1, 3)]'],
   ])('are refused anywhere else, with the way it works: %s in %s', async (name, sql) => {
     expect(await refusal(sql)).toEqual({
-      message: `${name}() is refused here, ${UNBOUNDED}. It works in FROM: SELECT … FROM ${name}(…).`,
+      message: `${name}() is refused here, ${OUT_OF_PROPORTION}. It works in FROM: SELECT … FROM ${name}(…).`,
       reason: 'sql_not_allowed',
     });
   });
@@ -183,7 +182,7 @@ describe('histogram', () => {
   ])('is refused in FROM, with the way it works: %s', async (sql) => {
     const name = sql.includes('_values') ? 'histogram_values' : 'histogram';
     expect(await refusal(sql)).toEqual({
-      message: `${name}() is refused here, ${UNBOUNDED}. histogram(…) works in the SELECT list, where it counts each value.`,
+      message: `${name}() is refused here, ${OUT_OF_PROPORTION}. histogram(…) works in the SELECT list, where it counts each value.`,
       reason: 'sql_not_allowed',
     });
   });
@@ -210,12 +209,12 @@ describe('an aggregate named in a text', () => {
       `SELECT l.${call}('approx_top_k', 1) FROM (SELECT [1, 2] AS l)`,
     ]) {
       expect(await refusal(sql)).toEqual({
-        message: `approx_top_k() is refused here, ${UNBOUNDED}. Count with GROUP BY, and take the first with ORDER BY and LIMIT.`,
+        message: `approx_top_k() is refused here, ${OUT_OF_PROPORTION}. Count with GROUP BY, and take the first with ORDER BY and LIMIT.`,
         reason: 'sql_not_allowed',
       });
     }
     expect(await refusal(`SELECT ${call}([1, 2], 'bitstring_agg', 0, 8)`)).toMatchObject({
-      message: `bitstring_agg() is refused here, ${UNBOUNDED}.`,
+      message: `bitstring_agg() is refused here, ${OUT_OF_PROPORTION}.`,
     });
   });
 

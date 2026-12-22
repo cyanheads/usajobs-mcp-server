@@ -509,9 +509,9 @@ The bridge maps the framework's gate and engine reasons onto four, each a differ
 | Functions | Why |
 |:----------|:----|
 | `json_serialize_plan` | returns how a query would run, not data, and a caller has no use for it |
-| `range` and `generate_series` outside `FROM`, `histogram` and `histogram_values` in `FROM`, `repeat`, `lpad`, `rpad`, `list_resize`, `array_resize`, `bitstring`, `bitstring_agg`, `equi_width_bins`, `approx_top_k`, `combine_aggr`, `format`, `printf`, `json_pretty`, `variant_bytes_to_variant` | an argument or the nesting of a text, not the amount of data, sets the size of what they build |
-| `levenshtein`, `damerau_levenshtein`, `editdist3` | the cost grows with the square of the length of the texts; the message names `jaro_winkler_similarity` instead |
-| `sleep_ms`, `pg_sleep` | they only wait, and hold one of the two turns meanwhile |
+| `range` and `generate_series` outside `FROM`, `histogram` and `histogram_values` in `FROM`, `repeat`, `lpad`, `rpad`, `list_resize`, `array_resize`, `bitstring`, `bitstring_agg`, `equi_width_bins`, `approx_top_k`, `combine_aggr`, `format`, `printf`, `json_pretty`, `variant_bytes_to_variant` | a result has to stay in proportion to the data |
+| `levenshtein`, `damerau_levenshtein`, `editdist3` | they are meant for short texts; the message names `jaro_winkler_similarity` instead |
+| `sleep_ms`, `pg_sleep` | they only wait |
 | `query`, `to_aggregate_state` | they take SQL or the name of a function as text, which this check does not read |
 
 `list_aggr` and its four other names take an aggregate's name as text. That has to be a plain text, and it is looked up in the same table. Of the engine's own macros, a test finds every one that calls a refused function. A query may group in 64 ways, counted over all its `GROUP BY` clauses, because `CUBE` doubles them with each column. A `WITH` that writes is refused here too.
