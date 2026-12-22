@@ -1,6 +1,6 @@
 {
   "name": "@cyanheads/usajobs-mcp-server",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "mcpName": "io.github.cyanheads/usajobs-mcp-server",
   "description": "Search open USAJOBS federal jobs by who may apply, read full text, and analyze hiring history via MCP. STDIO or Streamable HTTP.",
   "type": "module",
