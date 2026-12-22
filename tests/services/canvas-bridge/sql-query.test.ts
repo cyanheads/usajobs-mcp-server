@@ -211,6 +211,25 @@ describe('with the memory it needs', () => {
       return errorOf(query).message;
     };
 
+    it('keeps the advice of the engine, without the piece of SQL it points at', async () => {
+      const { name } = await canvas.stage([{}]);
+      expect(await messageOf(`SELECT\n  titel\nFROM ${name}_announcements`)).toMatch(
+        /Referenced column "titel" not found in FROM clause!\nCandidate bindings: "title".*"$/,
+      );
+      expect(await messageOf('SELECT FROM WHERE')).toMatch(/syntax error at or near "WHERE"$/);
+      // The functions come in any order.
+      expect(await messageOf("SELECT sum('a')")).toMatch(/Candidate functions:(\n\tsum.+)+$/);
+    });
+
+    it.each(['LINE 1: x', 'a\n\nLINE 1: x\n  ^', '\nLINE 1: x\n ^^'])(
+      'keeps a value of the SQL that looks like such a piece: %j',
+      async (value) => {
+        expect(await messageOf(`SELECT '${value}'::INTEGER`)).toMatch(
+          new RegExp(`Could not convert string '${value.replaceAll('^', '\\^')}' to INT32$`),
+        );
+      },
+    );
+
     it('of up to 500 characters stays whole, and a longer one is cut', async () => {
       await canvas.stage([{}]);
       const short = await messageOf(`SELECT ${'x'.repeat(100)}`);

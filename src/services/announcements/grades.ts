@@ -12,14 +12,26 @@ export interface Grade {
   readonly scale: string;
 }
 
-/** A pay plan's two letters, then its grade: `WG-10`, `GS 12`, `HS3`. */
-const PLAN_AND_GRADE = /^([A-Z]{2})(?:[\s-]+(?=[^\s-])|(?=\d))(.+)$/;
+/**
+ * One or two digits or letters, alone or behind the two letters of a pay plan: `12`, `WG-10`,
+ * `HS3`, `AA`, `AD-AA`. No grade in 37,000 records has another form.
+ */
+const GRADE = /^(?:([A-Z]{2})(?:[\s-]+|(?=\d)))?(\d{1,2}|[A-Z]{1,2})$/;
+
+/** Whether the text is one grade, in any case. A range such as `12-13` isn't, and neither is a word. */
+export function isGrade(text: string): boolean {
+  return GRADE.test(normalize(text));
+}
 
 /** Takes apart a grade that may have its pay plan in front. `AA` has none: it is a grade by itself. */
 export function splitGrade(text: string): { readonly grade: string; readonly plan?: string } {
-  const written = text.trim().toUpperCase();
-  const [, plan, grade] = PLAN_AND_GRADE.exec(written) ?? [];
+  const written = normalize(text);
+  const [, plan, grade] = GRADE.exec(written) ?? [];
   return plan !== undefined && grade !== undefined ? { plan, grade } : { grade: written };
+}
+
+function normalize(text: string): string {
+  return text.trim().toUpperCase();
 }
 
 /** The pay plan in front of a grade, if there is one. */

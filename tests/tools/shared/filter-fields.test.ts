@@ -11,7 +11,8 @@ import { filterFields } from '@/mcp-server/tools/shared/filter-fields.js';
 const filters = z.object(filterFields);
 const LONGEST = 'x'.repeat(200);
 
-const TEXTS = ['keywords', 'pay_plan', 'grade_min', 'grade_max'] as const;
+const TEXTS = ['keywords', 'pay_plan'] as const;
+const GRADES = ['grade_min', 'grade_max'] as const;
 const LISTS = ['series', 'agencies', 'states'] as const;
 
 it('are advertised as text or lists of text, each with a limit and a description', () => {
@@ -19,7 +20,7 @@ it('are advertised as text or lists of text, each with a limit and a description
   const text = { type: 'string', maxLength: 200 };
   const description = expect.stringMatching(/^[A-Z].{20,}\.$/);
   expect(properties).toEqual({
-    ...Object.fromEntries(TEXTS.map((name) => [name, { ...text, description }])),
+    ...Object.fromEntries([...TEXTS, ...GRADES].map((name) => [name, { ...text, description }])),
     ...Object.fromEntries(LISTS.map((name) => [name, { type: 'array', items: text, description }])),
   });
   expect(required).toBeUndefined();
@@ -31,6 +32,21 @@ describe.each(TEXTS)('%s', (name) => {
     expect(filters.safeParse({ [name]: `${LONGEST}x` }).error?.issues).toMatchObject([
       { path: [name], code: 'too_big', maximum: 200 },
     ]);
+  });
+});
+
+describe.each(GRADES)('%s', (name) => {
+  it('takes one grade as it is typed, and nothing else', () => {
+    expect(filters.parse({ [name]: ' wg-10 ' })).toEqual({ [name]: 'wg-10' });
+    expect(filters.parse({ [name]: ' ' })).toEqual({});
+    for (const text of ['-', '12-13', LONGEST]) {
+      expect(filters.safeParse({ [name]: text }).error?.issues).toMatchObject([
+        {
+          path: [name],
+          message: expect.stringContaining('grade_min and the highest in grade_max'),
+        },
+      ]);
+    }
   });
 });
 
@@ -46,9 +62,8 @@ describe.each(LISTS)('%s', (name) => {
 });
 
 it('take a keyword without a letter or digit for none, and a code without one for a code', () => {
-  expect(filters.parse({ keywords: '*', pay_plan: '*', grade_min: '-', series: '*' })).toEqual({
+  expect(filters.parse({ keywords: '*', pay_plan: '*', series: '*' })).toEqual({
     pay_plan: '*',
-    grade_min: '-',
     series: ['*'],
   });
 });

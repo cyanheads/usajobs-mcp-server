@@ -56,7 +56,7 @@ const SOURCE =
   'USAJOBS (https://www.usajobs.gov), US Office of Personnel Management. Unofficial service, not endorsed by OPM.';
 const CONVERTED = `Text converted from the agency's HTML; the official version is at ${URL_OF_JOB}.`;
 const MISS =
-  'USAJOBS has no announcement under that number. Check the digits, or search for its title as keywords: with usajobs_search_openings if it is open, or if it has closed with usajobs_search_history and its series or agency.';
+  'USAJOBS has no announcement under that number. Check the digits, and in an announcement number the spaces, which have to match too. Or search for its title as keywords: with usajobs_search_openings if it is open, or if it has closed with usajobs_search_history and its series or agency.';
 
 /** Gives USAJOBS one announcement and its text. */
 function publish(text: Partial<TextRecord> | null, record: Partial<AnnouncementRecord> = {}) {
@@ -504,6 +504,24 @@ describe('sections', () => {
     expect(notice).toBe(`${CONVERTED} The agency left these sections blank: evaluation.`);
   });
 
+  it('that hold only a pasted image are not blank, and say what is missing', async () => {
+    const image = (alt: string) => `<p><img src="data:image/png;base64,AA"${alt}></p>`;
+    publish({
+      ...FULL_TEXT,
+      evaluations: `<p>Rated on:</p>${image(' alt="Competencies Bullets"')}`,
+      requirementsEducation: image(''),
+    });
+    const result = await call({ id: ID, sections: ['evaluation', 'education'] });
+    const data = dataOf<Data>(result);
+    expect(data.text).toEqual({
+      evaluation: 'Rated on:\n\n(image: Competencies Bullets)',
+      education: '(image with no description)',
+    });
+    expect(data.notice).toBe(CONVERTED);
+    expect(plainText(result)).toContain('> (image: Competencies Bullets)');
+    expect(plainText(result)).toContain('> (image with no description)');
+  });
+
   it('that are all blank come to no text, which is still complete', async () => {
     publish({ ...FULL_TEXT, requirementsEducation: ' ', evaluations: null });
     const result = await call({ id: ID, sections: ['evaluation', 'education'] });
@@ -705,7 +723,7 @@ describe('what an agency writes', () => {
     expect(markdown).not.toMatch(/(?<!\\)<\/?(?:script|img|a|p)\b/);
     expect(markdown).not.toMatch(/(?<!\\)\]\(javascript/);
     expect(quotedUnder({ content: [{ type: 'text', text: markdown }] }, '#### Summary')).toBe(
-      '\\<script>x()\\</script> go',
+      '\\<script>x()\\</script> go (image with no description)',
     );
   });
 

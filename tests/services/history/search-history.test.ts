@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import type { FilterQuery } from '@/services/announcements/filters.js';
 import { explainCoverage, explainTooBroad } from '@/services/history/history-notices.js';
 import { type HistorySearch, searchHistory } from '@/services/history/search-history.js';
+import type { ScopePair } from '@/services/windows/scope-pairs.js';
 import { lettered, location, NAMES } from '../../helpers/announcements.js';
 import type { AnnouncementRecord } from '../../helpers/usajobs-records.js';
 
@@ -191,7 +192,11 @@ describe('the notices', () => {
       'a filter that could not judge',
       { a: { payScale: 'WG' } },
       { grade_min: '12' },
-      ['1 announcement was read and none passed the filters.', 'Without grade_min, 1 matches.'],
+      [
+        '1 announcement was read and none passed the filters.',
+        'Without grade_min, 1 matches.',
+        'Grades were compared as GS, which left out 1 announcement in another pay plan: WG 1. Pass pay_plan to compare theirs.',
+      ],
     ],
   ])('blame %s', (_, records, query, notices) => {
     expect(search(records, query).notices).toEqual(notices);
@@ -222,10 +227,54 @@ describe('the notices', () => {
 
   it('explain a scope that is too large', () => {
     const advice =
-      "and one search reads at most 10,000. window_counts has the exact counts. Narrow it with a series, a four-character agency code, or a shorter window; the other filters don't reduce what has to be read.";
-    expect(explainTooBroad(10_001, 1)).toBe(`This scope holds 10,001 announcements ${advice}`);
-    expect(explainTooBroad(12_345, 3)).toBe(
-      `These 3 combinations hold 12,345 announcements between them (one in two of them counts twice) ${advice}`,
+      'and one search reads at most 10,000. window_counts has the exact counts. Narrow it with';
+    const rest = "the other filters don't reduce what has to be read.";
+    expect(explainTooBroad(10_001, [{ departmentCode: 'QX' }])).toBe(
+      `This scope holds 10,001 announcements ${advice} a series, a four-character agency code, or a shorter window; ${rest}`,
     );
+    const pairs = ['0303', '0610', '1360'].map((series) => ({ series }));
+    expect(explainTooBroad(12_345, pairs)).toBe(
+      `These 3 combinations hold 12,345 announcements between them (one in two of them counts twice) ${advice} a four-character agency code or a shorter window; ${rest}`,
+    );
+  });
+
+  it.each<[ScopePair[], string]>([
+    [[{ agencyCode: 'QXTB' }], 'a series or a shorter window'],
+    [[{ agencyCode: 'QXTB', series: '1360' }], 'a shorter window'],
+    [
+      [{ departmentCode: 'QX', series: '1360' }],
+      'a four-character agency code or a shorter window',
+    ],
+    // The department is the one that a code of four characters would narrow.
+    [
+      [{ agencyCode: 'ZPIG' }, { departmentCode: 'QX' }],
+      'a series, a four-character agency code, or a shorter window',
+    ],
+  ])('advise only what the scope does not have: %o', (pairs, advice) => {
+    expect(explainTooBroad(10_001, pairs)).toContain(`Narrow it with ${advice}; `);
+  });
+
+  it('names the five largest pay plans that a grade left out, and how many more there are', () => {
+    const inPlans = (...plans: string[]) =>
+      Object.fromEntries(plans.map((payScale, index) => [`n${index}`, { ...gs('13'), payScale }]));
+    const noticeOf = (...plans: string[]) =>
+      search(inPlans('GS', ...plans), { grade_min: '13' }).notices.join(' ');
+    const five = ['WG', 'WG', 'AD', 'AD', 'ES', 'NH', 'SK'];
+
+    expect(noticeOf(...five)).toContain(
+      '7 announcements in other pay plans: AD 2, WG 2, ES 1, NH 1, SK 1. Pass',
+    );
+    expect(noticeOf(...five, 'ZZ')).toContain('SK 1, and 1 more plan. Pass');
+    expect(noticeOf(...five, 'ZA', 'ZZ')).toContain('SK 1, and 2 more plans. Pass');
+    expect(noticeOf()).toBe('');
+  });
+
+  it('counts a grade that is missing under none of the other pay plans', () => {
+    const { counts, notices } = search(
+      { a: { ...gs('13'), payScale: 'SK' }, b: { payScale: 'GS' }, c: {} },
+      { grade_min: '13' },
+    );
+    expect(counts?.could_not_compare).toEqual({ grade: 3 });
+    expect(notices.at(-1)).toContain('left out 1 announcement in another pay plan: SK 1.');
   });
 });

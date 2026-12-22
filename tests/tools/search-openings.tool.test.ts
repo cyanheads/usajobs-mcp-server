@@ -14,6 +14,7 @@ import {
   searchOpeningsTool,
 } from '@/mcp-server/tools/definitions/search-openings.tool.js';
 import { inSeries, location, openTo } from '../helpers/announcements.js';
+import { MISSES_WITHOUT_CANDIDATES } from '../helpers/filter-codes.js';
 import { HOUR, NOON } from '../helpers/openings.js';
 import { useServices } from '../helpers/services.js';
 import { dataOf, errorIn, leavesOf, plainText } from '../helpers/tool-result.js';
@@ -262,9 +263,9 @@ describe('applied', () => {
 
   it('names the pay plan that a grade was taken to be in', async () => {
     await hold(listed({}));
-    expect((await search({ grade_min: '012' })).applied).toMatchObject({
+    expect((await search({ grade_min: '09' })).applied).toMatchObject({
       pay_plan: 'GS',
-      grade_min: '012',
+      grade_min: '09',
     });
     expect((await search({ grade_max: 'WG-10' })).applied).toMatchObject({
       pay_plan: 'WG Nonsupervisory Pay Schedules - Federal Wage System',
@@ -352,6 +353,8 @@ describe('inputs', () => {
     ['a day that does not exist', { opened_since: '2026-02-30' }, 'opened_since'],
     ['another form of date', { closes_by: '01/08/2027' }, 'closes_by'],
     ['pay below nothing', { salary_min: -1 }, 'salary_min'],
+    ['a range where one grade belongs', { grade_min: 'GS-12/13' }, 'grade_min'],
+    ['a grade that is a word', { grade_max: 'entry' }, 'grade_max'],
     ['an empty page', { limit: 0 }, 'limit'],
     ['half a row', { limit: 1.5 }, 'limit'],
     ['more text than any name has', { city: 'x'.repeat(201) }, 'city'],
@@ -365,8 +368,45 @@ describe('inputs', () => {
     expect(error.message).toContain(field);
   });
 
-  it('offer the groups that can be asked for when one can not', async () => {
-    const { message } = await failed({ hiring_paths: ['fed-internal-search'] });
+  it.each(['GS-12/13', '12-13', '7/9', 'GS 12 to 13', 'GS-12+', '12.0', '1,2', 'entry', 'SES'])(
+    'say how to give a range of grades when one is %s',
+    async (grade) => {
+      const { message } = await failed({ grade_min: grade });
+      expect(message).toContain(
+        'grade_min: Give one grade: one or two digits or letters, alone or behind a pay plan, such as 12, GS-12, or AA. For a range, put the lowest in grade_min and the highest in grade_max.',
+      );
+    },
+  );
+
+  it('take a grade in any of its forms, a number too', async () => {
+    await hold(listed({}));
+    for (const grade of [12, '12', ' gs-12 ', 'WG 10', 'AA']) {
+      expect(await search({ grade_min: grade })).toHaveProperty('applied.grade_min');
+    }
+  });
+
+  it.each([
+    'fed-internal-search',
+    'Fed Internal Search',
+    'Internal to an agency',
+    'Internal to an agency - appears on USAJOBS',
+  ])('say how to ask for jobs internal to an agency when they are named: %s', async (path) => {
+    const { data, message } = await failed({ hiring_paths: ['vet', path] });
+    const advice =
+      'fed-internal-search is not a value of hiring_paths. Pass the agency the applicant works for as current_agency.';
+    expect(message).toContain(`hiring_paths.1: ${advice}`);
+    expect(data.recovery?.hint).toContain(advice);
+  });
+
+  it('say that custom announcements are left out, which rows of history can name', async () => {
+    const { message } = await failed({ hiring_paths: 'Custom announcement' });
+    expect(message).toContain(
+      'custom is not a value of hiring_paths. Custom announcements are not public vacancies, and this search leaves them out.',
+    );
+  });
+
+  it('offer the groups that can be asked for when one is unfamiliar', async () => {
+    const { message } = await failed({ hiring_paths: ['astronauts'] });
     for (const group of ['public', 'vet', 'fed-competitive', 'special-authorities', 'any']) {
       expect(message).toContain(`"${group}"`);
     }
@@ -493,6 +533,54 @@ describe('the notice', () => {
       const { [param]: _dropped, ...rest } = input;
       expect((await search(rest)).totalCount, phrase).toBe(Number(count));
     }
+  });
+
+  describe('about a grade in no pay plan', () => {
+    const graded = (payScale: string | null, grade = '13') => ({
+      payScale,
+      minimumGrade: grade,
+      maximumGrade: grade,
+    });
+
+    it('says what comparing it in GS left out, on both surfaces', async () => {
+      await hold(
+        listed(
+          graded('GS'),
+          graded('SK'),
+          graded('ES'),
+          graded('SK', '14'),
+          // Neither is counted: one for its groups, the other for its series.
+          { ...graded('SK'), ...VETERANS },
+        ),
+      );
+      const result = await call({ grade_min: '13' });
+      const data = dataOf<Data>(result);
+
+      const notice =
+        'Grades were compared as GS, which left out 3 announcements in other pay plans: SK 2, ES 1. Pass pay_plan to compare theirs.';
+      expect(data).toMatchObject({ totalCount: 1, could_not_compare: { grade: 3 }, notice });
+      expect(plainText(result)).toContain(notice);
+    });
+
+    it('says so beside why nothing matched', async () => {
+      await hold(listed(graded('WG', '10')));
+      expect((await search({ grade_max: '12' })).notice).toBe(
+        'Nothing matched. Without grade_max, 1 matches. Grades were compared as GS, which left out 1 announcement in another pay plan: WG 1. Pass pay_plan to compare theirs.',
+      );
+    });
+
+    it.each<Arguments>([
+      { grade_min: 'GS-13' },
+      { grade_min: '13', grade_max: 'GS-15' },
+      { grade_min: '13', pay_plan: 'GS' },
+      { pay_plan: 'GS' },
+      {},
+    ])('says nothing when the call names a plan, or no grade: %o', async (input) => {
+      await hold(listed(graded('GS'), graded('SK')));
+      const data = await search(input);
+      expect(data).not.toHaveProperty('could_not_compare');
+      expect(data).not.toHaveProperty('notice');
+    });
   });
 
   it('says how few jobs are limited to graduates, to those who ask for them', async () => {
@@ -696,7 +784,6 @@ describe('errors', () => {
       { current_agency: 'Ministry of Tides' },
       /^No agency matches "Ministry of T/,
     ],
-    ['unknown_series', { series: ['zebra'] }, 'No series matches "zebra".'],
     [
       'unknown_series',
       { series: ['clerk table'] },
@@ -705,7 +792,6 @@ describe('errors', () => {
     ],
     ['unknown_series', { series: '1360, 9999' }, /^No series matches "1360, 9999"/],
     ['unknown_pay_plan', { pay_plan: 'wage' }, /^No pay plan matches "wage"\. Closest: WG .*; WS /],
-    ['unknown_pay_plan', { grade_min: 'XX-10' }, /^No pay plan matches "XX"/],
     [
       'mixed_pay_plans',
       { pay_plan: 'GS', grade_min: 'WG-10' },
@@ -729,6 +815,14 @@ describe('errors', () => {
     });
     expect(error.message).toMatch(message);
   });
+
+  it.each<[Arguments, string]>(MISSES_WITHOUT_CANDIDATES)(
+    'send nobody to candidates that are not there: %o',
+    async (input, hint) => {
+      const { data } = await failed(input);
+      expect(data).toMatchObject({ candidates: [], recovery: { hint } });
+    },
+  );
 
   it('are all raised, here or by a slow or failing USAJOBS', () => {
     const elsewhere = ['snapshot_loading', 'upstream_unavailable'];

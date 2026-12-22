@@ -60,12 +60,17 @@ export function choiceOrDefault<const T extends string>(
 /**
  * An optional list of choices, each kept once. Unlike {@link listOrUnset} it splits text at
  * commas, unless the whole text is a name for one choice.
+ *
+ * @param refusals - What to say of values that callers meet elsewhere but can't choose here. The
+ * others are refused with the list of choices.
  */
 export function choicesOrUnset<const T extends string>(
   choices: readonly T[],
   aliases: ChoiceAliases = [],
+  refusals: ReadonlyMap<unknown, string> = new Map(),
 ) {
   const find = choiceFinder(choices, aliases);
+  const member = z.enum(choices, { error: ({ input }) => refusals.get(input) });
   const split = (member: unknown) =>
     typeof member === 'string' && find(member) === undefined ? member.split(',') : [member];
   return z.preprocess((value) => {
@@ -74,7 +79,7 @@ export function choicesOrUnset<const T extends string>(
     return Array.isArray(members)
       ? [...new Set(members.map((member) => find(member) ?? member))]
       : members;
-  }, z.array(z.enum(choices)).optional());
+  }, z.array(member).optional());
 }
 
 function trimmed(value: unknown): unknown {

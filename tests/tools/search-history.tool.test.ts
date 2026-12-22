@@ -15,6 +15,7 @@ import {
 } from '@/mcp-server/tools/definitions/search-history.tool.js';
 import { searchOpeningsTool } from '@/mcp-server/tools/definitions/search-openings.tool.js';
 import { inSeries, location, openTo } from '../helpers/announcements.js';
+import { MISSES_WITHOUT_CANDIDATES } from '../helpers/filter-codes.js';
 import { tablesIn } from '../helpers/markdown-table.js';
 import { HOUR, MINUTE } from '../helpers/openings.js';
 import { AGENCIES, useServices } from '../helpers/services.js';
@@ -125,7 +126,8 @@ describe('both surfaces', () => {
       announcements_read: 5,
       could_not_compare: { location: 1, grade: 1 },
       source: SOURCE,
-      notice: '1 record could not be read and is missing from every count here.',
+      notice:
+        'Grades were compared as GS, which left out 1 announcement in another pay plan: WG 1. Pass pay_plan to compare theirs. 1 record could not be read and is missing from every count here.',
     });
     // Nothing the tool can return is missing here, so nothing escapes the comparison below. The
     // counts of a scope that is too large, and a dataset, have tests of their own.
@@ -325,7 +327,7 @@ describe('both surfaces', () => {
         opened_to: '2026-12-22',
       },
       notice:
-        "This scope holds 10,001 announcements and one search reads at most 10,000. window_counts has the exact counts. Narrow it with a series, a four-character agency code, or a shorter window; the other filters don't reduce what has to be read.",
+        "This scope holds 10,001 announcements and one search reads at most 10,000. window_counts has the exact counts. Narrow it with a shorter window; the other filters don't reduce what has to be read.",
     });
     const printed = plainText(result);
     for (const value of [data.notice, retrieved_at, SOURCE, '- Status: too_broad', '10001 total']) {
@@ -427,6 +429,8 @@ describe('inputs', () => {
   it.each<[string, Arguments, string]>([
     ['a day that does not exist', { opened_from: '2026-02-30' }, 'opened_from'],
     ['another form of date', { opened_to: '01/08/2027' }, 'opened_to'],
+    ['a range where one grade belongs', { grade_min: '12-13' }, 'grade_min'],
+    ['a grade that is a word', { grade_max: 'SES' }, 'grade_max'],
     ['an empty page', { limit: 0 }, 'limit'],
     ['more text than any name has', { keywords: 'x'.repeat(201) }, 'keywords'],
     ['a cursor longer than any', { cursor: 'x'.repeat(513) }, 'cursor'],
@@ -533,6 +537,25 @@ describe('the notice', () => {
     expect(second).not.toHaveProperty('notice');
     const third = await search({ ...input, limit: 1001, cursor: second.next_cursor });
     expect(third.notice).toBe('limit 1001 was reduced to 1000, the most one call returns.');
+  });
+
+  it('says what a grade in no pay plan left out, on both surfaces and the first page only', async () => {
+    const graded = (payScale: string) => ({ payScale, minimumGrade: '13', maximumGrade: '13' });
+    archive.records = listed(...['GS', 'SK', 'GS', 'ES', 'SK'].map(graded));
+    const input = { series: ['1360'], grade_min: '13', limit: 1 };
+
+    const result = await call(input);
+    const first = dataOf<Data>(result);
+    const second = await search({ ...input, cursor: first.next_cursor });
+
+    const notice =
+      'Grades were compared as GS, which left out 3 announcements in other pay plans: SK 2, ES 1. Pass pay_plan to compare theirs.';
+    expect(first).toMatchObject({ totalCount: 2, could_not_compare: { grade: 3 }, notice });
+    expect(plainText(result)).toContain(notice);
+    expect(second).not.toHaveProperty('notice');
+    for (const named of [{ grade_min: 'GS-13' }, { pay_plan: 'GS' }]) {
+      expect(await search({ ...input, ...named })).not.toHaveProperty('notice');
+    }
   });
 
   it('about the scope comes with one that is too large as well', async () => {
@@ -779,7 +802,7 @@ describe('errors', () => {
       '"OII" names 2 agencies: QXIG Office of Invented Inspections (Department of Invented Affairs); ZPIG Office of Invented Inspections (Pretend Postal Board).',
     ],
     ['unknown_agency', { agencies: ['Ministry of Tides'] }, /^No agency matches "Ministry of T/],
-    ['unknown_series', { series: ['zebra'] }, 'No series matches "zebra".'],
+    ['unknown_series', { series: ['nurse zebra'] }, /^No series matches "nurse zebra"\. Closest/],
     ['unknown_pay_plan', { series: ['1360'], pay_plan: 'wage' }, /^No pay plan matches "wage"/],
     [
       'mixed_pay_plans',
@@ -807,6 +830,14 @@ describe('errors', () => {
     expect(error.message).toMatch(message);
     expect(archive.requests).toEqual([]);
   });
+
+  it.each<[Arguments, string]>(MISSES_WITHOUT_CANDIDATES)(
+    'send nobody to candidates that are not there: %o',
+    async (input, hint) => {
+      const { data } = await failed(input);
+      expect(data).toMatchObject({ candidates: [], recovery: { hint } });
+    },
+  );
 
   it('are all raised, here or by a slow or failing USAJOBS', () => {
     const elsewhere = ['history_incomplete', 'upstream_unavailable'];

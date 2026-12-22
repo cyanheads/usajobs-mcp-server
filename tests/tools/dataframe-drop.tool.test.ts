@@ -38,13 +38,16 @@ it('drops a dataset once, for every tool', async () => {
   expect(rows).toHaveLength(1);
 });
 
-it('drops the whole dataset by the name of a table, and gives back the name it was given', async () => {
+it.each<[string, (name: string) => string]>([
+  ['the name of a table', (name) => `${name}_series`],
+  ['its name in lowercase', (name) => name.toLowerCase()],
+])('drops the whole dataset by %s, and says which it was', async (_, typed) => {
   const { name } = await canvas.stage([{}]);
 
-  expect(dataOf(await drop(`${name}_series`))).toEqual({
-    dataset: `${name}_series`,
-    dropped: true,
-  });
+  const result = await drop(typed(name));
+
+  expect(dataOf(result)).toEqual({ dataset: name, dropped: true });
+  expect(plainText(result)).toBe(`Dataset ${name}: dropped.`);
   expect(await canvas.tables()).toEqual([]);
 });
 

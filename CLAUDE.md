@@ -42,7 +42,7 @@ Wraps the keyless USAJOBS API at `data.usajobs.gov`, run by the US Office of Per
 |:-------|:------|:------|
 | `services/usajobs/` | `UsajobsClient`: every request to USAJOBS, with one pacer for the process, retries, and schemas for the raw answers. `Deadline`: one call's time budget | |
 | `services/reference/code-lists.ts` | `CodeLists`: the agency, series, and pay plan lists, each loaded when first needed and again after a day | `UsajobsClient` |
-| `services/reference/` (the rest) | Tables (`hiring-paths`, `statuses`, `gs-grades`, `us-states`), the resolvers that turn a code, acronym, or name into one entry, and the topics of `usajobs_list_reference` | a loaded `CodeList` |
+| `services/reference/` (the rest) | Tables (`hiring-paths`, `statuses`, `gs-grades`, `us-states`, `agency-acronyms`), the resolvers that turn a code, acronym, or name into one entry, and the topics of `usajobs_list_reference` | a loaded `CodeList` |
 | `services/announcements/` | `Announcement`, the form every record is normalized to; the filters search and history share, each answering pass, fail, or unknown; the sort orders and the page after a cursor. No state | the raw schemas, `CodeNames` |
 | `services/announcements/announcement-lookup.ts`, `announcement-text.ts`, `html-to-markdown.ts` | One announcement by any of its numbers or its link, the record and the text read at once; the text by section, as Markdown. No state | `UsajobsClient` |
 | `services/windows/` | `WindowStore`: resumable reads of one scope (series, agency) and date window, kept in memory for the call that continues them | `UsajobsClient` |

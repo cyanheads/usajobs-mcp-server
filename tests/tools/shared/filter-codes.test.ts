@@ -7,12 +7,12 @@
 
 import { createFail } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, type McpError } from '@cyanheads/mcp-ts-core/errors';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { searchHistoryTool } from '@/mcp-server/tools/definitions/search-history.tool.js';
 import {
   byParameter,
   type CodeInputs,
-  explainDefense,
+  explainFiledApart,
   type FilterCodeOptions,
   resolveFilterCodes,
   typedGrades,
@@ -417,12 +417,58 @@ describe('a call that names Defense', () => {
     ],
     ['not at all', { agencies: ['AR', 'QX'], current_agency: 'NV' }, []],
   ])('%s is told what is missing', async (_, inputs, sentences) => {
-    expect(explainDefense(await resolve(inputs))).toEqual(sentences);
+    expect(explainFiledApart(await resolve(inputs))).toEqual(sentences);
   });
 
   it('twice is told both', async () => {
     const inputs = { agencies: ['DD'], current_agency: 'DD' };
-    expect(explainDefense(await resolve(inputs))).toHaveLength(2);
+    expect(explainFiledApart(await resolve(inputs))).toHaveLength(2);
+  });
+});
+
+describe('a call that names an agency with jobs under another code', () => {
+  beforeEach(() => {
+    const agency = (Code: string, Value: string, ParentCode: string) =>
+      code({ Code, Value, ParentCode });
+    add(
+      'agencysubelements',
+      agency('DD60', 'Defense Health Agency', 'DD'),
+      agency('DD83', 'Military Treatment Facilities under DHA', 'DD'),
+      agency('AF34', 'Air National Guard', 'AF'),
+      agency('AFNG', 'Air National Guard Units', 'AF'),
+      agency('ARBA', 'Army Installation Management Command', 'AR'),
+      agency('ARXA', 'United States Army Installation Management Command', 'AR'),
+    );
+  });
+
+  it.each<[string, CodeInputs, string[]]>([
+    [
+      'by its name',
+      { agencies: ['Defense Health Agency'] },
+      [
+        'Military Treatment Facilities under DHA (DD83) is filed as a separate agency; add it to include its jobs.',
+      ],
+    ],
+    [
+      'for each it names',
+      { agencies: ['Air National Guard', 'Army Installation Management Command'] },
+      [
+        'Air National Guard Units (AFNG) is filed as a separate agency; add it to include its jobs.',
+        'United States Army Installation Management Command (ARXA) is filed as a separate agency; add it to include its jobs.',
+      ],
+    ],
+    [
+      'as the employer',
+      { current_agency: 'DD60' },
+      [
+        'Military Treatment Facilities under DHA (DD83) is filed as a separate agency; for an employee of it, pass that as current_agency.',
+      ],
+    ],
+    ['with the other', { agencies: ['DD60', 'DD83'] }, []],
+    ['with a department that covers the other', { agencies: ['AF', 'AF34'] }, []],
+    ['as the other alone', { agencies: ['AFNG'], current_agency: 'DD83' }, []],
+  ])('%s is told so', async (_, inputs, sentences) => {
+    expect(explainFiledApart(await resolve(inputs))).toEqual(sentences);
   });
 });
 

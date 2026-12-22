@@ -34,8 +34,15 @@ const REJECTIONS: ReadonlyMap<unknown, 'invalid_sql' | 'sql_not_allowed'> = new 
 const MAX_MESSAGE_LENGTH = 500;
 
 /**
+ * The line of the SQL an engine message is about, with marks under the place. The engine puts it
+ * last, so what looks the same further up is a value that the message quotes.
+ */
+const EXCERPT = /\nLINE \d+: [^\n]*\n *\^+$/;
+
+/**
  * The error for the caller, from what the canvas threw. Rejections keep the words of the gate
- * or the engine. A fault that is neither the caller's nor a lack of memory comes back as it was.
+ * or the engine, without the piece of SQL the engine adds. A fault that is neither the caller's
+ * nor a lack of memory comes back as it was.
  */
 export function toSqlError(error: unknown, sql: string): unknown {
   if (!(error instanceof McpError)) return error;
@@ -49,7 +56,7 @@ export function toSqlError(error: unknown, sql: string): unknown {
   const rejection = REJECTIONS.get(reason);
   if (rejection === undefined) return error;
   return validationError(
-    shorten(hideOtherDatasets(error.message, sql)),
+    shorten(hideOtherDatasets(error.message.replace(EXCERPT, '').trimEnd(), sql)),
     { reason: rejection },
     { cause: error },
   );

@@ -62,7 +62,7 @@ import {
 } from '../shared/cursor.js';
 import {
   byParameter,
-  explainDefense,
+  explainFiledApart,
   type FilterCodes,
   resolveFilterCodes,
   typedGrades,
@@ -79,15 +79,25 @@ import { pageLimit } from '../shared/page-limit.js';
 const NAME = 'usajobs_search_openings';
 const MAX_ROWS = 1000;
 
-/** Internal jobs are asked for by `current_agency`, and a custom announcement is not a vacancy. */
-const SEARCHABLE_PATHS = HIRING_PATHS.filter(
-  ({ code }) => code !== INTERNAL_PATH && code !== 'custom',
-);
+/** Groups that rows name in `open_to` and no search is asked for by, with what to say to a caller who tries. */
+const REFUSED_PATHS: ReadonlyMap<unknown, string> = new Map([
+  [
+    INTERNAL_PATH,
+    `${INTERNAL_PATH} is not a value of hiring_paths. Pass the agency the applicant works for as current_agency.`,
+  ],
+  [
+    'custom',
+    'custom is not a value of hiring_paths. Custom announcements are not public vacancies, and this search leaves them out.',
+  ],
+]);
+
+const SEARCHABLE_PATHS = HIRING_PATHS.filter(({ code }) => !REFUSED_PATHS.has(code));
 
 const filtersSchema = z.object({
   hiring_paths: choicesOrUnset(
     [...SEARCHABLE_PATHS.map(({ code }) => code), ANY_PATH],
-    HIRING_PATH_ALIASES,
+    [...HIRING_PATH_ALIASES, ...HIRING_PATHS.map(({ code }) => [code, code] as const)],
+    REFUSED_PATHS,
   ).describe(
     `The groups the applicant belongs to. Jobs open to the public match too, unless targeted_only is set. With neither this nor current_agency, only those match. ${SEARCHABLE_PATHS.map(({ code, label }) => `${code} = ${label}`).join('; ')}; ${ANY_PATH} = every group, jobs internal to any agency included. For jobs internal to the applicant's own agency (${INTERNAL_PATH} in open_to), use current_agency instead.`,
   ),
@@ -354,7 +364,7 @@ export function buildSearchOpeningsTool({ clampLimits }: Pick<ToolGates, 'clampL
         ...result.notices,
         ...(lacksNames ? [KEYWORDS_WITHOUT_NAMES] : []),
         ...explainSource(source, query),
-        ...explainDefense(codes),
+        ...explainFiledApart(codes),
         ...explainGraduates(filters.hiring_paths ?? []),
       ];
       if (notices.length > 0) ctx.enrich.notice(notices.join(' '));

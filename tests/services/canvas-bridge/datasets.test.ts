@@ -65,7 +65,7 @@ describe('a name', () => {
     const { name } = await canvas.stage([{}]);
 
     expect(await find(spell(name))).toBeUndefined();
-    expect(await drop(spell(name))).toBe(false);
+    expect(await drop(spell(name))).toBeUndefined();
     expect(await canvas.tables()).toEqual(tablesOf(name));
   });
 
@@ -74,7 +74,7 @@ describe('a name', () => {
     const attempts = async () => {
       expect(await find(name, BOB)).toBeUndefined();
       await expect(query(`FROM ${name}_announcements`, BOB)).rejects.toMatchObject(NOT_FOUND);
-      expect(await drop(name, BOB)).toBe(false);
+      expect(await drop(name, BOB)).toBeUndefined();
     };
 
     await attempts();
@@ -110,7 +110,7 @@ it('makes no canvas for a caller who only looks', async () => {
   const ctx = canvas.context();
 
   expect(await find('df_AAAAAAAAAA')).toBeUndefined();
-  expect(await drop('df_AAAAAAAAAA')).toBe(false);
+  expect(await drop('df_AAAAAAAAAA')).toBeUndefined();
   await expect(query('SELECT 1')).rejects.toMatchObject(NOT_FOUND);
 
   expect(canvas.service.countForTenant(ctx)).toBe(0);
@@ -121,12 +121,12 @@ describe('dropping', () => {
     const { name } = await canvas.stage([{}]);
     const other = await canvas.stage([{}]);
 
-    expect(await drop(`${name}_paths`)).toBe(true);
+    expect(await drop(`${name}_paths`)).toBe(name);
 
     expect(await canvas.tables()).toEqual(tablesOf(other.name));
     expect(await find(name)).toBeUndefined();
     await expect(query(`FROM ${name}_series`)).rejects.toMatchObject(NOT_FOUND);
-    expect(await drop(name)).toBe(false);
+    expect(await drop(name)).toBeUndefined();
     expect((await find(other.name))?.name).toBe(other.name);
   });
 
@@ -152,7 +152,7 @@ describe('dropping', () => {
       let left = turns;
       await until(() => left-- <= 0);
 
-      expect(await drop(name)).toBe(true);
+      expect(await drop(name)).toBe(name);
 
       const outcome = await answer;
       if (outcome instanceof Error) expect(outcome).toMatchObject(NOT_FOUND);
@@ -468,7 +468,7 @@ describe('a canvas that was replaced', () => {
     expect(await find(name)).toBeUndefined();
     expect(await records(canvas.context())).toEqual([]);
     await expect(query(`FROM ${name}_paths`)).rejects.toMatchObject(NOT_FOUND);
-    expect(await drop(name)).toBe(false);
+    expect(await drop(name)).toBeUndefined();
   });
 
   it('is followed by a new one for the next dataset', async () => {

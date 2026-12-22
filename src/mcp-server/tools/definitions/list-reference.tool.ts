@@ -50,7 +50,12 @@ const entrySchema = z
   .object({
     code: z.string().describe('The code.'),
     label: z.string().describe('What the code is called.'),
-    acronym: z.string().optional().describe('The acronym of an agency.'),
+    acronym: z
+      .string()
+      .optional()
+      .describe(
+        'The acronym of an agency. Some that USAJOBS lists without one have the one they use themselves.',
+      ),
     parent: z
       .string()
       .optional()

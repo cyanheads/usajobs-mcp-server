@@ -7,11 +7,56 @@
 import { describe, expect, it } from 'vitest';
 import {
   isAtLeast,
+  isGrade,
   orderGrades,
   planIn,
   splitGrade,
   toGrade,
 } from '@/services/announcements/grades.js';
+
+describe('one grade', () => {
+  it.each([
+    '12',
+    '9',
+    '09',
+    'GS-12',
+    'gs-12',
+    'GS12',
+    'WG 10',
+    'HS3',
+    'NH-04',
+    'NF-IV',
+    'SV-G',
+    'g',
+    'AA',
+    'AD-AA',
+    ' GS - 12 ',
+  ])('is %j', (text) => {
+    expect(isGrade(text)).toBe(true);
+  });
+
+  it.each([
+    'GS-12/13',
+    '12-13',
+    '7/9',
+    'GS 12 to 13',
+    'GS-12+',
+    '12.0',
+    '1,2',
+    '012',
+    '-1',
+    'entry',
+    'SES',
+    'None',
+    'GS-',
+    'GS-12-A',
+    'ABC-1',
+    '12\n13',
+    '',
+  ])('is not %j', (text) => {
+    expect(isGrade(text)).toBe(false);
+  });
+});
 
 describe('the plan in front of a grade', () => {
   it.each([
@@ -24,7 +69,7 @@ describe('the plan in front of a grade', () => {
     ['HS3', 'HS', '3'],
     ['NF-IV', 'NF', 'IV'],
     ['SV-G', 'SV', 'G'],
-    ['GS-12-A', 'GS', '12-A'],
+    ['AD-AA', 'AD', 'AA'],
   ])('%j is of plan %s, grade %s', (written, plan, grade) => {
     expect(splitGrade(written)).toEqual({ plan, grade });
     expect(planIn(written)).toBe(plan);

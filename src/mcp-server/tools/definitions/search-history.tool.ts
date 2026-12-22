@@ -56,7 +56,7 @@ import {
 } from '../shared/cursor.js';
 import {
   byParameter,
-  explainDefense,
+  explainFiledApart,
   type FilterCodes,
   resolveFilterCodes,
   typedGrades,
@@ -452,12 +452,12 @@ export function buildSearchHistoryTool({
         keywords: filters.keywords,
       });
       ctx.enrich({ applied, retrieved_at: retrievedAt, source: SOURCE });
-      const scopeNotices = [...explainCoverage(dates), ...explainDefense(codes)];
+      const scopeNotices = [...explainCoverage(dates), ...explainFiledApart(codes)];
 
       if (history.state === 'too_broad') {
         const total = history.counts.reduce((sum, { announcements }) => sum + announcements, 0);
         ctx.enrich.total(total);
-        ctx.enrich.notice([explainTooBroad(total, pairs.length), ...scopeNotices].join(' '));
+        ctx.enrich.notice([explainTooBroad(total, pairs), ...scopeNotices].join(' '));
         const counts = history.counts.map(toWindowCount);
         return { status: 'too_broad' as const, window_counts: counts, announcements: [] };
       }

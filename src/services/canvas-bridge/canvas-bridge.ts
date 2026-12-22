@@ -93,12 +93,15 @@ export class CanvasBridge {
     return (await this.#find(name, ctx))?.dataset;
   }
 
-  /** Drops the dataset by its name or the name of one of its tables. False when there is none. */
-  async drop(name: string, ctx: Context): Promise<boolean> {
+  /**
+   * Drops the dataset by its name or the name of one of its tables, and returns its name.
+   * Undefined when there is none.
+   */
+  async drop(name: string, ctx: Context): Promise<string | undefined> {
     const found = await this.#find(name, ctx);
-    if (!found) return false;
+    if (!found) return;
     await dropDataset(found.canvas, found.dataset, ctx);
-    return true;
+    return found.dataset.name;
   }
 
   /**

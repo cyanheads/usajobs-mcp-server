@@ -108,7 +108,7 @@ describe('blanks and line ends', () => {
     const referenced = code === 0x85 ? 'a\u{2026}# b' : 'a # b';
     expect(htmlToMarkdown(`a${raw}# b`)).toBe('a # b');
     expect(htmlToMarkdown(`a&#${code};# b`)).toBe(referenced);
-    expect(htmlToMarkdown(`<img alt="a${raw}b">`)).toBe('a b');
+    expect(htmlToMarkdown(`<img alt="a${raw}b">`)).toBe('(image: a b)');
   });
 
   it.each<Case>([
@@ -226,9 +226,30 @@ describe('links and images', () => {
     [
       'pasted in, as its description',
       'a<img src="data:image/png;base64,AA" alt="*pdf*">b',
-      'a \\*pdf\\* b',
+      'a (image: \\*pdf\\*) b',
     ],
-    ['pasted in, without a description', 'a<img src="data:image/png;base64,AA"> b', 'a b'],
+    [
+      'pasted in, whose description is an address',
+      'on <img src="data:image/png;base64,AA" alt="https://x.gov/i.png?txt=Close%20Date"> .',
+      'on (image: https://x.gov/i.png?txt=Close%20Date) .',
+    ],
+    [
+      'pasted in, without a description',
+      'a<img src="data:image/png;base64,AA"> b',
+      'a (image with no description) b',
+    ],
+    [
+      'with a blank for a description',
+      '<img src="cid:1" alt=" &nbsp;">',
+      '(image with no description)',
+    ],
+    ['without any address', '<b>a <img alt="b"></b>', '**a (image: b)**'],
+    ['that is hidden', '<template><img alt="a"></template>', ''],
+    [
+      'on the web with a blank for a description',
+      '<img src="https://x.gov/i.png" alt=" ">',
+      '<https://x.gov/i.png>',
+    ],
     [
       'without a description, as its address',
       '<img src="https://x.gov/i.png">',

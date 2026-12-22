@@ -66,6 +66,17 @@ const MISS_REASONS = {
   state: 'unknown_state',
 } as const satisfies Record<CodeKind, string>;
 
+/**
+ * What to do about a miss with nothing to choose from. The recoveries that tools declare start
+ * with the candidates. The one for states doesn't, and holds either way.
+ */
+const HINTS_WITHOUT_CANDIDATES: Partial<Record<CodeKind, string>> = {
+  agency: 'Call usajobs_list_reference with topic agencies and a word from the name as filter.',
+  series: 'Call usajobs_list_reference with topic series and a word from the occupation as filter.',
+  'pay plan':
+    'Call usajobs_list_reference with topic pay_plans to find the code; without a pay plan, grades are compared in GS.',
+};
+
 /** What a tool that calls {@link resolveFilterCodes} declares, beside `upstream_unavailable`. */
 export type FilterCodeReason = (typeof MISS_REASONS)[CodeKind] | 'mixed_pay_plans';
 
@@ -219,10 +230,12 @@ async function resolvePlan(
 function settle<T>(resolution: Resolution<T>, { fail }: FilterCodeOptions): T {
   if (resolution.resolved) return resolution.entry;
   const { candidates, input, kind, total } = resolution;
+  const hint = candidates.length === 0 ? HINTS_WITHOUT_CANDIDATES[kind] : undefined;
   throw fail(MISS_REASONS[kind], describeMiss(resolution), {
     input,
     candidates,
     candidate_count: total,
+    ...(hint !== undefined && { recovery: { hint } }),
   });
 }
 
@@ -258,35 +271,60 @@ function resolveJoined<T>(
   return entries.length > 0 ? { resolved: true, entry: entries } : whole;
 }
 
-const MILITARY_DEPARTMENTS = [
-  { code: 'AR', name: 'Army' },
-  { code: 'NV', name: 'Navy' },
-  { code: 'AF', name: 'Air Force' },
+/** What an agency's or department's code leaves out though its name suggests otherwise. */
+const FILED_APART = [
+  {
+    code: 'DD',
+    kind: 'department',
+    apart: [
+      { code: 'AR', name: 'Army' },
+      { code: 'NV', name: 'Navy' },
+      { code: 'AF', name: 'Air Force' },
+    ],
+  },
+  // These three have a small part of their own jobs.
+  {
+    code: 'DD60',
+    kind: 'agency',
+    apart: [{ code: 'DD83', name: 'Military Treatment Facilities under DHA' }],
+  },
+  { code: 'AF34', kind: 'agency', apart: [{ code: 'AFNG', name: 'Air National Guard Units' }] },
+  {
+    code: 'ARBA',
+    kind: 'agency',
+    apart: [{ code: 'ARXA', name: 'United States Army Installation Management Command' }],
+  },
 ] as const;
 
+type FiledApart = (typeof FILED_APART)[number];
+
+const PLURAL = { agency: 'agencies', department: 'departments' } as const;
 const LIST = new Intl.ListFormat('en-US', { type: 'conjunction' });
 
-/** Says what the Department of Defense, `DD`, leaves out of a call that names it. */
-export function explainDefense({ agencies = [], currentAgency }: FilterCodes): string[] {
+/** Says what the call misses because it is filed under a code of its own, such as the Army for `DD`. */
+export function explainFiledApart({ agencies = [], currentAgency }: FilterCodes): string[] {
   const named = new Set(agencies.map(({ code }) => code));
-  const missing = MILITARY_DEPARTMENTS.filter(({ code }) => !named.has(code));
-  const notices: string[] = [];
-  if (named.has('DD') && missing.length > 0) {
-    notices.push(
-      `${describeSeparate(missing)}; add ${missing.length > 1 ? 'them to include their' : 'it to include its'} jobs.`,
-    );
-  }
-  if (currentAgency?.code === 'DD') {
-    notices.push(
-      `${describeSeparate(MILITARY_DEPARTMENTS)}; for an employee of one of them, pass that one as current_agency.`,
-    );
-  }
-  return notices;
+  // A department covers its agencies.
+  const isCovered = (code: string) => named.has(code) || named.has(code.slice(0, 2));
+  const missing = FILED_APART.filter(({ code }) => named.has(code)).flatMap(({ apart, kind }) => {
+    const left = apart.filter(({ code }) => !isCovered(code));
+    if (left.length === 0) return [];
+    const advice = left.length > 1 ? 'them to include their' : 'it to include its';
+    return [`${describeApart(left, kind)}; add ${advice} jobs.`];
+  });
+  const employer = FILED_APART.filter(({ code }) => code === currentAgency?.code).map(
+    ({ apart, kind }) =>
+      `${describeApart(apart, kind)}; for an employee of ${apart.length > 1 ? 'one of them, pass that one' : 'it, pass that'} as current_agency.`,
+  );
+  return [...missing, ...employer];
 }
 
-function describeSeparate(departments: readonly (typeof MILITARY_DEPARTMENTS)[number][]): string {
-  const names = LIST.format(departments.map(({ code, name }) => `${name} (${code})`));
-  return departments.length > 1
-    ? `${names} are filed as separate departments`
-    : `${names} is filed as a separate department`;
+function describeApart(
+  apart: readonly FiledApart['apart'][number][],
+  kind: FiledApart['kind'],
+): string {
+  const names = LIST.format(apart.map(({ code, name }) => `${name} (${code})`));
+  return apart.length > 1
+    ? `${names} are filed as separate ${PLURAL[kind]}`
+    : `${names} is filed as a separate ${kind}`;
 }

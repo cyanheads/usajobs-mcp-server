@@ -8,16 +8,22 @@
 import type { CodeNames } from '../reference/code-names.js';
 import type { Announcement } from './announcement.js';
 import {
+  DEFAULT_PAY_PLAN,
   FILTERS,
   type Filter,
   type FilterParam,
   type FilterQuery,
   type FilterTest,
+  namedPlan,
   type Subject,
 } from './filters.js';
+import { rank } from './rank.js';
 
 /** How many parameters {@link describeRelaxations} names. */
 const MAX_NAMED = 3;
+
+/** How many pay plans {@link explainDefaultPlan} names. */
+const MAX_PLANS = 5;
 
 /** What became of the announcements. */
 export interface FilteredRows {
@@ -116,4 +122,31 @@ export function describeRelaxations(relaxations: readonly Relaxation[]): string 
   const verb = first.count === 1 ? 'matches' : 'match';
   const rest = others.map(({ count, param }) => `; without ${param}, ${count}`).join('');
   return `Without ${first.param}, ${first.count} ${verb}${rest}.`;
+}
+
+/**
+ * Says which pay plans a grade left out because the caller named none and it was taken to be GS.
+ *
+ * @param ungraded - The announcements that `could_not_compare` counts under `grade`.
+ */
+export function explainDefaultPlan(
+  query: FilterQuery,
+  ungraded: readonly Announcement[] = [],
+): string[] {
+  if (namedPlan(query) !== undefined) return [];
+  const others = ungraded.flatMap(({ payPlan }) =>
+    payPlan === undefined || payPlan === DEFAULT_PAY_PLAN ? [] : [payPlan],
+  );
+  if (others.length === 0) return [];
+  const plans = rank(others);
+  const named = plans.slice(0, MAX_PLANS).map(([plan, count]) => `${plan} ${count}`);
+  const more = plans.length - named.length;
+  if (more > 0) named.push(`and ${more} more ${more > 1 ? 'plans' : 'plan'}`);
+  const left =
+    others.length > 1
+      ? `${others.length} announcements in other pay plans`
+      : '1 announcement in another pay plan';
+  return [
+    `Grades were compared as ${DEFAULT_PAY_PLAN}, which left out ${left}: ${named.join(', ')}. Pass pay_plan to compare theirs.`,
+  ];
 }

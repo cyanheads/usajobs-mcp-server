@@ -212,10 +212,17 @@ class MarkdownWriter {
         if (!flat) this.#write('---');
         return {};
       case 'img': {
-        // An image that isn't on the web, such as one pasted into the HTML, is its description.
         const target = toLinkTarget(src ?? '');
-        if (target === undefined) this.#add(` ${alt ?? ''} `);
-        else this.#add(alt || target, [...marks, { open: '![', close: `](${target})`, target }]);
+        const description = alt !== undefined && VISIBLE.test(alt) ? alt.trim() : undefined;
+        if (target === undefined) {
+          // Pasted into the HTML, for example. What it shows is lost, and the reader has to know.
+          const shown =
+            description === undefined ? 'image with no description' : `image: ${description}`;
+          this.#add(` (${shown}) `);
+        } else {
+          const mark = { open: '![', close: `](${target})`, target };
+          this.#add(description ?? target, [...marks, mark]);
+        }
         return {};
       }
       case 'li': {

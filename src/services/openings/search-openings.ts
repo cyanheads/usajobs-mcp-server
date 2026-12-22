@@ -6,7 +6,12 @@
  */
 
 import type { Announcement, Place } from '../announcements/announcement.js';
-import { countWithoutEach, filterRows, type Relaxation } from '../announcements/filter-rows.js';
+import {
+  countWithoutEach,
+  explainDefaultPlan,
+  filterRows,
+  type Relaxation,
+} from '../announcements/filter-rows.js';
 import {
   type AgencyTarget,
   type FilterQuery,
@@ -127,6 +132,8 @@ export function searchOpenings({
       ...explainNoMatches({ isScoped, openings, others: others.length, query, relaxations }),
     );
   }
+
+  notices.push(...explainDefaultPlan(query, filtered.unjudged.get('grade')?.filter(isWanted)));
 
   const judgePlace = buildPlaceTest(query);
   const couldNotCompare = countUnjudged(filtered.unjudged, isWanted);

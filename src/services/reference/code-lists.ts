@@ -10,6 +10,7 @@ import { Deadline } from '../usajobs/deadline.js';
 import type { RawCode } from '../usajobs/raw-schemas.js';
 import { isOutOfTime, upstreamUnavailable } from '../usajobs/upstream-errors.js';
 import type { UpstreamCodeList, UsajobsClient } from '../usajobs/usajobs-client.js';
+import { AGENCY_ACRONYMS } from './agency-acronyms.js';
 import type { CodeNames } from './code-names.js';
 
 /** The agency list changes a few times a month, the others a few times a year. */
@@ -32,6 +33,7 @@ const UPSTREAM_NAMES = {
 
 /** One code. Only agencies have an acronym or a parent, and not all of them. */
 export interface CodeEntry {
+  /** As USAJOBS lists it, or without one there, from {@link AGENCY_ACRONYMS}. */
   readonly acronym?: string;
   /** False for a retired code. Old announcements carry those, and now and then a new one does. */
   readonly active: boolean;
@@ -199,7 +201,7 @@ class CachedList {
         deadline,
         context,
       });
-      const list = toCodeList(rows);
+      const list = toCodeList(rows, this.#name === 'agencies' ? AGENCY_ACRONYMS : undefined);
       this.copy = list;
       this.#staleAt = Date.now() + FRESH_MS;
       return { list };
@@ -219,8 +221,11 @@ class CachedList {
   }
 }
 
-function toCodeList(rows: readonly RawCode[]): CodeList {
-  const entries = rows.map(toEntry).sort((a, b) => (a.code < b.code ? -1 : 1));
+/** @param acronyms - By code, for entries that are listed without one. */
+function toCodeList(rows: readonly RawCode[], acronyms?: ReadonlyMap<string, string>): CodeList {
+  const entries = rows
+    .map((row) => toEntry(row, acronyms))
+    .sort((a, b) => (a.code < b.code ? -1 : 1));
   return {
     byCode: new Map(entries.map((entry) => [entry.code, entry])),
     entries,
@@ -228,11 +233,15 @@ function toCodeList(rows: readonly RawCode[]): CodeList {
   };
 }
 
-function toEntry({ Acronym, Code, IsDisabled, ParentCode, Value }: RawCode): CodeEntry {
-  const acronym = Acronym?.trim();
+function toEntry(
+  { Acronym, Code, IsDisabled, ParentCode, Value }: RawCode,
+  acronyms?: ReadonlyMap<string, string>,
+): CodeEntry {
+  const code = Code.trim();
+  const acronym = Acronym?.trim() || acronyms?.get(code);
   const parent = ParentCode?.trim();
   return {
-    code: Code.trim(),
+    code,
     label: Value.trim(),
     active: IsDisabled === 'No',
     ...(acronym && { acronym }),

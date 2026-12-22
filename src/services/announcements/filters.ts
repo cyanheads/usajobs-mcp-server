@@ -241,13 +241,15 @@ function buildLabelTest(
   };
 }
 
-function buildGradeTest({
-  pay_plan: planByItself,
-  grade_min: gradeMin,
-  grade_max: gradeMax,
-}: FilterQuery): FilterTest | undefined {
+/** The pay plan the caller named, by itself or in front of a grade. Without one, grades are GS. */
+export function namedPlan({ grade_max, grade_min, pay_plan }: FilterQuery): string | undefined {
+  return pay_plan ?? planIn(grade_min) ?? planIn(grade_max);
+}
+
+function buildGradeTest(query: FilterQuery): FilterTest | undefined {
+  const { grade_max: gradeMax, grade_min: gradeMin, pay_plan: planByItself } = query;
   if (planByItself === undefined && gradeMin === undefined && gradeMax === undefined) return;
-  const chosenPlan = planByItself ?? planIn(gradeMin) ?? planIn(gradeMax);
+  const chosenPlan = namedPlan(query);
   const plan = chosenPlan ?? DEFAULT_PAY_PLAN;
   const [lowest, highest] = orderGrades(gradeMin, gradeMax, plan).map((one) => toGrade(one, plan));
 

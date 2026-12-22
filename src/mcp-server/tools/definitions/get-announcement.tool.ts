@@ -218,7 +218,7 @@ export const getAnnouncementTool = tool('usajobs_get_announcement', {
       return {
         found: false,
         guidance:
-          'USAJOBS has no announcement under that number. Check the digits, or search for its title as keywords: with usajobs_search_openings if it is open, or if it has closed with usajobs_search_history and its series or agency.',
+          'USAJOBS has no announcement under that number. Check the digits, and in an announcement number the spaces, which have to match too. Or search for its title as keywords: with usajobs_search_openings if it is open, or if it has closed with usajobs_search_history and its series or agency.',
       };
     }
 

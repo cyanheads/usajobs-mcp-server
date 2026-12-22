@@ -30,14 +30,17 @@ export const dataframeDropTool = tool('usajobs_dataframe_drop', {
   }),
 
   output: z.object({
-    dataset: z.string().describe('The name that was given.'),
+    dataset: z
+      .string()
+      .describe('Name of the dataset that was dropped, or without one, the name that was given.'),
     dropped: z
       .boolean()
       .describe('Whether a dataset was dropped. False when there was none by that name.'),
   }),
 
   async handler({ dataset }, ctx) {
-    return { dataset, dropped: await requireCanvasBridge().drop(dataset, ctx) };
+    const dropped = await requireCanvasBridge().drop(dataset, ctx);
+    return { dataset: dropped ?? dataset, dropped: dropped !== undefined };
   },
 
   format({ dataset, dropped }) {
