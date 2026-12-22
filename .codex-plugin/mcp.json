@@ -1,0 +1,12 @@
+{
+  "usajobs-mcp-server": {
+    "command": "npx",
+    "args": [
+      "-y",
+      "@cyanheads/usajobs-mcp-server"
+    ],
+    "env": {
+      "MCP_TRANSPORT_TYPE": "stdio"
+    }
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "name": "usajobs-mcp-server",
+  "version": "0.1.0",
+  "description": "Search open USAJOBS federal jobs by who may apply, read full text, and analyze hiring history via MCP. STDIO or Streamable HTTP.",
+  "author": {
+    "name": "cyanheads",
+    "email": "casey@caseyjhand.com",
+    "url": "https://github.com/cyanheads"
+  },
+  "homepage": "https://github.com/cyanheads/usajobs-mcp-server#readme",
+  "repository": "https://github.com/cyanheads/usajobs-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "ai-agents",
+    "ai-tools",
+    "usajobs",
+    "federal-jobs",
+    "government-jobs",
+    "job-search",
+    "hiring-data",
+    "opm",
+    "open-data",
+    "typescript",
+    "bun",
+    "stdio",
+    "streamable-http",
+    "cyanheads"
+  ],
+  "mcpServers": "./.codex-plugin/mcp.json",
+  "interface": {
+    "displayName": "usajobs-mcp-server",
+    "shortDescription": "Search open USAJOBS federal jobs by who may apply, read full text, and analyze hiring history.",
+    "longDescription": "Read-only access to USAJOBS, where the US government posts its civilian jobs. Search every open announcement by the groups it accepts, including the ones limited to veterans, current federal employees, or one agency's own staff, and filter by occupation, agency, place, grade, and pay. Read any announcement in full, open or closed, and look at how often an agency has hired for a job, what it advertised, and how many announcements it canceled.",
+    "developerName": "cyanheads",
+    "category": "research",
+    "capabilities": [
+      "Read"
+    ],
+    "websiteURL": "https://github.com/cyanheads/usajobs-mcp-server#readme",
+    "defaultPrompt": []
+  }
+}
