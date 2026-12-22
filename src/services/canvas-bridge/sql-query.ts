@@ -19,8 +19,8 @@ const RUN_BUDGET_MS = 30_000;
 const WAIT_BUDGET_MS = 20_000;
 
 /**
- * A running query holds one of the four threads Node has for disk, DNS, and the engine. Four
- * heavy queries at once stopped all of those until the queries ended.
+ * A running query holds one of the four threads Node has for disk, DNS, and the engine, so half of
+ * them stay with the rest of the server.
  */
 const MAX_CONCURRENT = 2;
 const MAX_WAITING = 100;
@@ -51,9 +51,8 @@ export class SqlRunner {
     limit: number,
     caller: AbortSignal,
   ): Promise<SqlRows> {
-    // A second clock, beside the one that interrupts a query. While it plans, the engine can't
-    // be interrupted. The caller still gets an answer then, and the query keeps its turn until
-    // the engine is done with it.
+    // A second clock, beside the one that interrupts a query. The caller has an answer by then in
+    // any case, and the query keeps its turn until the engine is done with it.
     using deadline = new Deadline(caller, WAIT_BUDGET_MS + RUN_BUDGET_MS);
     try {
       const result = await deadline.waitFor(

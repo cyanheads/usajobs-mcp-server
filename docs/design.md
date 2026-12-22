@@ -13,9 +13,8 @@
 | `usajobs_dataframe_describe` | Tables, columns, and row counts of one staged history dataset | `dataset` | `readOnlyHint`, `openWorldHint: false` |
 | `usajobs_dataframe_query` | One read-only SELECT over staged history tables | `sql`, `limit` | `readOnlyHint`, `openWorldHint: false` |
 | `usajobs_dataframe_drop` | Drop one staged dataset. Off unless `USAJOBS_DATAFRAME_DROP_ENABLED=true` | `dataset` | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`, `openWorldHint: false` |
-| `usajobs_search_fulltext` | Words anywhere in a public announcement, and distance from a place. Needs the optional API key; built last | `query`, `location`, `radius_miles`, `limit`, `cursor` | `readOnlyHint`, `openWorldHint` |
 
-A tool whose gate is off is registered through `disabledTool()`: visible on the HTTP landing page with its reason and enable hint, absent from `tools/list`. The three dataframe tools are gated on the canvas, the drop tool also on its own flag, full text on its credentials.
+A tool whose gate is off is registered through `disabledTool()`: visible on the HTTP landing page with its reason and enable hint, absent from `tools/list`. The three dataframe tools are gated on the canvas, and the drop tool also on its own flag.
 
 ### Resources
 
@@ -29,14 +28,14 @@ None. The server is a data source; it has no recurring message template worth fi
 
 USAJOBS is where the US government posts its civilian jobs. Each announcement names the groups it accepts (the public, veterans, current federal employees, one agency's own staff, recent graduates), and an application from outside those groups is rejected unread. This server finds the open announcements that accept a given set of groups, reads any announcement in full, and shows how often an agency has announced a job, what it advertised, and how many announcements it canceled.
 
-It wraps the USAJOBS API at `data.usajobs.gov`, run by the US Office of Personnel Management (OPM). Everything except full-text search is keyless.
+It wraps the USAJOBS API at `data.usajobs.gov`, run by the US Office of Personnel Management (OPM). Everything it reads is keyless.
 
 **Audience:** job seekers (the public, veterans, military spouses, students and recent graduates, current and former federal employees), career counselors, workforce researchers, and journalists covering federal hiring.
 
 ## Requirements
 
 - Read-only. No applicant data, no applying.
-- Keyless by default. `usajobs_search_fulltext` registers only when `USAJOBS_API_KEY` and `USAJOBS_API_EMAIL` are both set. The key belongs to the operator and stays server-side; the API terms bar sharing credentials.
+- Keyless. There is no credential to configure.
 - Transports: stdio and stateless Streamable HTTP on Bun or Node. Not Cloudflare Workers (timers, disk, DuckDB).
 - No auth scopes. All data is public; `MCP_AUTH_MODE` still works and gives each tenant its own canvas.
 - Every tool call has one total deadline of 50 seconds for its upstream work, retries included, which keeps the response inside a 60-second client timeout. The upstream is slow enough at times that some calls can't finish in one deadline; those keep what they read, and the same call continues.
@@ -61,7 +60,7 @@ These apply to every tool that uses them. Code lives in `src/mcp-server/tools/sh
 
 ### Announcement row
 
-Search and history return the same row; `usajobs_get_announcement` returns it with every location. "Optional" means the field is absent when USAJOBS published nothing, never defaulted.
+Search and history return the same row; `usajobs_get_announcement` returns it with every location. "Optional" means the field is absent when USAJOBS published nothing, never defaulted. Every text field is one line: line breaks, control characters, and the characters that set the direction of text (U+202A to U+202E, U+2066 to U+2069) become a space (`blank-text.ts`), and text that shows nothing else counts as not published.
 
 | Field | Type | Rule |
 |:------|:-----|:-----|
@@ -110,7 +109,6 @@ Additions: search rows carry `matched_paths`, the codes in `open_to` that let th
 | `usajobs_search_history` | 1,000 | same row |
 | `usajobs_list_reference` | 1,000 | about 110 bytes an entry; the longest topic, agencies, has 817 in use and comes to 91 KB of JSON |
 | `usajobs_dataframe_query` | 1,000 | a full `announcements` table row is about the size of a search row |
-| `usajobs_search_fulltext` | 500 | upstream page maximum |
 
 ### Cursors
 
@@ -158,6 +156,7 @@ Every data tool declares a required `source` enrichment field with this constant
 
 - Optional strings go through `blankAsUnset`, a `z.preprocess` that trims text and turns blank text into `undefined` before the validator. It never wraps a number or boolean, which would switch off the framework's repair of `"50"` and `"true"`. `keywords`, `city`, and `country` go through `wordsOrUnset`, for which text without a letter or digit (`*`) is blank too.
 - Optional arrays go through `listOrUnset`, also a `z.preprocess`: blank members are dropped, an empty array is unset, a string holding a JSON array is read as that array, and any other lone string or number becomes a one-element list, because the framework's own wrapping skips a field behind a preprocess. Enum lists (`choicesOrUnset`) also split text at commas, unless the whole text names one choice (`Career transition (CTAP, ICTAP, RPL)`); names of agencies and series can contain commas, so there the resolver decides (Resolving codes).
+- A list takes at most 60 values, blanks not counted, which fits every state and territory and keeps one call short. The schema advertises it as `maxItems`. `toList()` checks it before anything looks at the members, so a list that is too long has one thing wrong with it: `A list takes at most 60 values. Make a separate call for the rest.` The same maximum holds once values are split at their commas: for an enum list in the same place, for the others in the resolver (`too_many_values`).
 - Dates use `z.iso.date()`, which also rejects impossible dates.
 - Enum inputs (`choice`, `choiceOrDefault`, `choicesOrUnset`) are compared as words with the values and an alias table, so case, spaces, hyphens, and underscores don't matter: `Veterans`, `VET`, and `vet` all arrive as `vet`. A default goes inside the preprocess; outside it, Zod leaves it out of the advertised schema and a blank misses it.
 - A value that rows print but an input doesn't take is refused with what to do instead of the list of choices (`refusals` of `choicesOrUnset`). `hiring_paths` has two: `fed-internal-search`, under its label too, points to `current_agency`, and `custom` says that the search leaves such announcements out.
@@ -170,7 +169,7 @@ Every data tool declares a required `source` enrichment field with this constant
 
 ### Resolving codes
 
-`src/services/reference/resolve.ts`. Every resolver returns either one entry or a typed miss with candidates. `resolveFilterCodes()` in `shared/filter-codes.ts` runs them for a whole call: it reads only the lists the call needs, at once, and turns the first miss into the tool's error through the `ctx.fail` it is given. A value of `series`, `agencies`, or `states` is tried whole; if that is a miss and it has commas, and every part between them resolves (`2210, 1550`), it is those entries. Candidates (at most 10, active entries only, with the total found) go in `error.data.candidates` and are also written into the message by `describeMiss()`, since `content[]` shows only the message. An agency candidate names its parent, because many offices share a name. A miss without candidates carries a recovery of its own, which names only `usajobs_list_reference`: the declared ones start with the candidates.
+`src/services/reference/resolve.ts`. Every resolver returns either one entry or a typed miss with candidates. `resolveFilterCodes()` in `shared/filter-codes.ts` runs them for a whole call: it reads only the lists the call needs, at once, and turns the first miss into the tool's error through the `ctx.fail` it is given. Finding and suggesting are apart: `agencyNamed()`, `seriesNamed()`, `payPlanNamed()`, and `stateNamed()` only look a value up, in an index of acronyms and names made when the list loads (`name-index.ts`), and each distinct value of a call is looked up once. Candidates take a look through the whole list, and for series through the open announcements, so they are built once a call, for the miss that ends it. A value of `series`, `agencies`, or `states` is tried whole; if that is a miss and it has commas, and every part between them resolves (`2210, 1550`), it is those entries. Candidates (at most 10, active entries only, with the total found) go in `error.data.candidates` and are also written into the message by `describeMiss()`, since `content[]` shows only the message. An agency candidate names its parent, because many offices share a name. A miss without candidates carries a recovery of its own, which names only `usajobs_list_reference`: the declared ones start with the candidates.
 
 USAJOBS lists no acronym for 537 of its 817 active agencies. `agency-acronyms.ts` has 40 for 46 of those: the ones that hire most and the best known, each as the agency uses it for itself. They are filled in when the list loads, only where it has none, so agency filters, `keywords`, and the reference all know them. Those that several agencies share are given to each, and then name several: `DHA` is the agency (`DD60`) and its hospitals (`DD83`), which have most of its jobs, and `IMCOM`, `AMC`, `ACC`, `ANG`, and `AFSOC` are two codes each. An agency has one acronym, so those in use beside a listed one (`USFS` for `FS`, `USAF` for `AF`) are not known.
 
@@ -207,7 +206,7 @@ Rules: arrays are OR within and AND across filters. Grades compare only inside o
 Place (`place-filter.ts`). `states`, `city`, and `country` must hold for the same location.
 
 - City words must all appear as whole words, once both sides are written out: `St`, `Ste`, `Ft`, `Mt`, and `AFB` in full, because USAJOBS writes `Saint Louis` but `Eglin AFB`, and New York City as `New York`.
-- A city can be typed as rows print it, with its state or country: `San Diego, CA`, `Washington DC`, `Sasebo, Japan`. Some cities have commas of their own (`Pentagon, Arlington`), so each comma is tried as the one before the state or country, and so is none. `Atlanta, Georgia` and `Tbilisi, Georgia` both work, since either reading may hold.
+- A city can be typed as rows print it, with its state or country: `San Diego, CA`, `Washington DC`, `Sasebo, Japan`. Some cities have commas of their own (`Pentagon, Arlington`; two is the most among the 32,606 locations of the open announcements), so each of the last three commas is tried as the one before the state or country, and so is none. A name can have any number of them: only what comes behind it is limited, to a state by code and by name and a country. `Atlanta, Georgia` and `Tbilisi, Georgia` both work, since either reading may hold.
 - `country` compares names, without `the`, after ISO two-letter codes (`JP`, `UK`) and a few other names (`USA`, `England`, `Korea`) are put into the usual form. It never matches a state: `Georgia` is the country there and the state in `states`.
 - `remote` jobs can be done from anywhere in the US. Beside it, `states` and `city` leave none of them out, and a notice says so; otherwise the pair would never match anything.
 
@@ -268,6 +267,7 @@ Place (`place-filter.ts`). `states`, `city`, and `country` must hold for the sam
 | `unknown_pay_plan` | ValidationError | `pay_plan`, or the plan in front of a grade, is not in the code list | no | Pass a code from the candidates listed, or call usajobs_list_reference with topic pay_plans to find it; without a pay plan, grades are compared in GS. |
 | `mixed_pay_plans` | ValidationError | `pay_plan`, `grade_min`, and `grade_max` name different plans | no | Give the grades and pay_plan of one pay plan, and make a separate call for each other plan. |
 | `unknown_state` | ValidationError | a `states` value did not resolve | no | Pass a US state or territory as its name or two-letter postal code, such as Ohio or OH; for jobs abroad use country. |
+| `too_many_values` | ValidationError | the values of `series` or `agencies`, split at their commas, name more than 60 entries | no | Name at most 60 series and 60 agencies in one call and make another for the rest, or name a department, which covers all of its agencies. |
 | `invalid_cursor` | ValidationError | unreadable, or from another query | no | Repeat the search without cursor, or pass next_cursor unchanged with the same filters and sort. |
 
 Two cases of `snapshot_loading` throw their own hint, since adding series or agencies wouldn't help: a scoped read out of time (`Repeat this call now; pages already read are kept for 15 minutes, so it continues where this one stopped.`, with no `retryAfter`), and a scope too large or too broad to read live (`Repeat this call after the wait given; this scope needs the full listing, which keeps loading meanwhile.`).
@@ -388,6 +388,7 @@ A call with `cursor` returns only `status`, `announcements`, and `next_cursor`; 
 | `unknown_series`, `unknown_pay_plan`, `mixed_pay_plans` | ValidationError | as in search | no | the same three strings as in search |
 | `invalid_cursor` | ValidationError | unreadable, or from other filters | no | Repeat the search without cursor, or pass next_cursor unchanged with the same filters. |
 | `unknown_state` | ValidationError | a `states` value did not resolve | no | Pass a US state or territory as its name or two-letter postal code, such as Ohio or OH. |
+| `too_many_values` | ValidationError | as in search | no | Split the request into calls of at most five series-agency combinations each. |
 | `history_incomplete` | Timeout | the deadline passed with pages unread, after at least one arrived during this call; data has `pages_read` and, once every window is counted, `pages_total` | yes | Repeat the same call now; pages already read are kept for 15 minutes, so it continues where this one stopped. |
 | `upstream_unavailable` | ServiceUnavailable | a page or a needed code list failed after its retries, or the deadline passed with no page read | yes | Wait about a minute, then repeat the same call; USAJOBS is slow or not answering, and pages already read are kept for 15 minutes. |
 
@@ -500,17 +501,32 @@ The bridge maps the framework's gate and engine reasons onto four, each a differ
 | `invalid_sql` | ValidationError | `invalid_sql`, `sql_parse_error`, `sql_execution_error` | no | Fix what the message names; usajobs_dataframe_describe lists the columns, and TRY_CAST handles values that do not convert. |
 | `sql_not_allowed` | ValidationError | `non_select_statement`, `multi_statement`, `denied_function`, `denied_function_in_plan`, `sql_read_only`, `plan_operator_not_allowed`, `system_catalog_access`, or a function the bridge refuses | no | Send one SELECT over the staged tables, without what the message names: no writes, files, settings, or system catalogs. |
 | `query_too_heavy` | ValidationError | the 30-second deadline (the canvas rejects with `cancelled` while `ctx.signal` is still live), or a `DatabaseError` whose message starts `Out of Memory Error` | no | Aggregate or filter before joining, and join on control_number, so that the query has fewer rows to go through. |
+| `query_too_heavy` | ValidationError | a result over one of the limits below | no | its own, such as: Select fewer columns, lower limit, or shorten long text, as in left(title, 200). |
 | `sql_busy` | ServiceUnavailable | the query waited 20 seconds for its turn, or 100 were waiting already; data has `retryAfter` | yes | Wait about half a minute, then repeat the same call. |
 
-**Refused functions.** Before a query runs, the bridge reads DuckDB's own parse of it (`json_serialize_sql`) and refuses three kinds of function, beyond what the framework's gate refuses:
+**Refused functions.** Before a query runs, the bridge reads DuckDB's own parse of it (`json_serialize_sql`) and, along with the framework's gate, refuses these functions:
 
 | Functions | Why |
 |:----------|:----|
 | `json_serialize_plan` | returns how a query would run, not data, and a caller has no use for it |
-| `range` and `generate_series` outside `FROM`, `repeat`, `lpad`, `rpad`, `list_resize`, `array_resize`, `bitstring`, `equi_width_bins`, `format`, `printf` | an argument sets the size of what they build, so a short query could ask for any amount of memory |
-| `query` | the SQL in its argument is only text to the parser, so the others could hide in it |
+| `range` and `generate_series` outside `FROM`, `histogram` and `histogram_values` in `FROM`, `repeat`, `lpad`, `rpad`, `list_resize`, `array_resize`, `bitstring`, `bitstring_agg`, `equi_width_bins`, `approx_top_k`, `combine_aggr`, `format`, `printf`, `json_pretty`, `variant_bytes_to_variant` | an argument or the nesting of a text, not the amount of data, sets the size of what they build |
+| `levenshtein`, `damerau_levenshtein`, `editdist3` | the cost grows with the square of the length of the texts; the message names `jaro_winkler_similarity` instead |
+| `sleep_ms`, `pg_sleep` | they only wait, and hold one of the two turns meanwhile |
+| `query`, `to_aggregate_state` | they take SQL or the name of a function as text, which this check does not read |
 
-**Two at a time.** A running query holds one of the four threads Node has for disk, DNS, and the engine. Four heavy queries at once stopped all of those, upstream requests included, until their deadline. So two run at once and the rest wait their turn, at most 20 seconds. With the 30 seconds a query may run, that makes a call's 50. The caller is answered then even if the engine is still planning, and the query keeps its turn until the engine lets go of it.
+`list_aggr` and its four other names take an aggregate's name as text. That has to be a plain text, and it is looked up in the same table. Of the engine's own macros, a test finds every one that calls a refused function. A query may group in 64 ways, counted over all its `GROUP BY` clauses, because `CUBE` doubles them with each column. A `WITH` that writes is refused here too.
+
+**Size of a result.** The bridge bounds what a result holds before the canvas reads it (`result-size.ts`):
+
+| Limit | Why |
+|:------|:----|
+| 10 MB | the rows are held as values, as JSON, and as Markdown. 1,000 rows of every announcement column are about 1 MB |
+| 1,000 columns | far more than all the staged tables have together |
+| 50 lists inside other lists | keeps the SQL that measures a row short |
+
+`DESCRIBE` in front of the caller's SQL gives the columns and their types without running it, and any error in the words the SQL has by itself. Then the SQL runs once, inside a SELECT that keeps a running total of the size and raises an error at the row that goes over. A streaming window does that, so no row is held back and rows that compare as equal keep their order. The size of a text is known to the engine. Lists, structs, maps, and variants are measured by their parts and never written out. Each value counts for 16 bytes beside its text, and each column or field for its name. The row after `limit`, read only to set `truncated`, comes without values. Once read, the rows are checked against the 10 MB again as JSON, where one character can take six bytes. A result with the state of an aggregate (`EXPORT_STATE`) is refused as `sql_not_allowed`, since its type doesn't say what is in it. All of this adds about 10 ms to a query.
+
+**Two at a time.** The engine shares a small pool of threads with the rest of the process, upstream requests included, so two queries run at once and the rest wait their turn, at most 20 seconds. With the 30 seconds a query may run, that makes a call's 50. The caller has an answer by then in any case, and the query keeps its turn until the engine is done with it.
 
 Any other engine fault passes through as the framework's `DatabaseError`, unchanged. The messages of these five keep the gate's or engine's own words, cut to 500 characters with `…`; an engine message can otherwise echo the whole statement. The `LINE 1: …` excerpt with its row of carets, which the engine puts last, is taken off first, since the caller has the SQL. `binderMessage`, `statementType`, and the framework's hints, which suggest listing tables, are not forwarded. Queries run with `denySystemCatalogs: true`, and the framework's plan check refuses `SHOW TABLES`, so neither reveals another caller's datasets; a miss names only the table asked for, and any dataset name in a message that the SQL didn't contain is replaced with `df_…`.
 
@@ -518,51 +534,9 @@ Any other engine fault passes through as the framework's `DatabaseError`, unchan
 
 Input `dataset`, as in describe. Output `{ dataset, dropped }`: the name of the dataset that was dropped, also when a table's name was given. When nothing matched, `dropped` is false and `dataset` the name as given. Removes the four tables and the record. No domain errors.
 
-## Full Text (last wave)
+## Full-Text Search
 
-`usajobs_search_fulltext` calls `GET /api/Search`, which searches a different and smaller set of jobs: open announcements that accept the public. It is separate from `usajobs_search_openings` because the corpus differs, not only the query. **No other tool's description, notice, or error, and no server instruction, mentions it.**
-
-> Search the full text of federal job announcements open to the public, and find jobs within a distance of a place. Does not cover announcements closed to the public; usajobs_search_openings lists those.
-
-| Param | Maps to | Notes |
-|:------|:--------|:------|
-| `query` | `Keyword` | |
-| `location` | `LocationName` | `City, State` |
-| `radius_miles` | `Radius` | needs `location` |
-| `remote` | `RemoteIndicator=True` | sent only when true |
-| `series`, `agencies` | `JobCategoryCode`, `Organization` | resolved as elsewhere |
-| `posted_within_days` | `DatePosted` | 0 to 60, the upstream's range |
-| `limit`, `cursor` | `ResultsPerPage`, `Page` | cap 500 |
-
-Always sent: `Fields=Min`, `ResultsPerPage`, header `Authorization-Key`, and `User-Agent` set to `USAJOBS_API_EMAIL`. Neither credential reaches a log, error, or response.
-
-**Cursor.** `{ v, q, p, l }`: page and page size. Here `limit` is part of the query hash, since changing it would move the page boundary.
-
-**Rows.** Joined by `MatchedObjectId` to the snapshot, in memory or from disk, when a usable one exists; the call never waits for a load or starts one. A job not in the snapshot is built from Search's own fields, so the row schema is the announcement row with everything optional but `control_number`, `title`, and `url`, plus `in_snapshot` (boolean) and `snippet?` (the `Dynamic Teaser` text, converted to Markdown). Contact fields in the response are never read.
-
-**Output:** `announcements[]`, `next_cursor?`. **Enrichment,** required: `totalCount`, `retrieved_at`, `source`, `applied`; optional `notice`. Every response's notice ends: `Announcements closed to the public are not searched here; usajobs_search_openings has them.` Past 10,000 results `next_cursor` is absent and the notice says to narrow the query.
-
-| reason | code | when | retryable | recovery |
-|:-------|:-----|:-----|:----------|:---------|
-| `search_terms_required` | ValidationError | neither `query` nor `location` | no | Add query or location; to browse by filters alone use usajobs_search_openings. |
-| `location_required` | ValidationError | `radius_miles` without `location` | no | Add location as a city and state, or drop radius_miles. |
-| `unknown_agency`, `unknown_series`, `invalid_cursor` | ValidationError | as in search | no | as in search |
-| `key_rejected` | ConfigurationError | 401 or 403 | no | The server operator must correct USAJOBS_API_KEY and USAJOBS_API_EMAIL; usajobs_search_openings works without them. |
-| `upstream_unavailable` | ServiceUnavailable | failure after its retries | yes | Wait about a minute, then repeat this call, or use usajobs_search_openings with keywords. |
-
-**Unverified until a key is available.** Settle each before this wave merges:
-
-| # | Behaviour | Assumed |
-|:--|:----------|:--------|
-| F1 | Separator for several values in one parameter | semicolon (the reference says so; the tutorial shows a colon) |
-| F2 | What an invalid key, or a key with the wrong email, returns | 401. Verified only: no key gives 401 `application/problem+json` |
-| F3 | Which fields `Fields=Min` returns, and the size of a row | enough for the fallback row; the 500 cap assumes under 2 KB each |
-| F4 | Whether `Dynamic Teaser` is present under `Fields=Min`, and its markup | present, HTML |
-| F5 | Whether `SearchResultCountAll` is the full total | yes |
-| F6 | What page numbers beyond 10,000 results return | nothing useful |
-| F7 | How an unmatched `LocationName` answers | zero results, not an error |
-| F8 | Whether unknown parameters are ignored or rejected | ignored, so parameter names come from the reference only |
-| F9 | Whether `JobCategory` includes group codes such as `2200` | yes; codes ending `00` are dropped when a specific one is present |
+There is no tool that searches the full text of announcements or finds jobs within a distance of a place. USAJOBS offers both through `/api/Search`, which needs an API key that no other tool here needs, and it covers only open announcements that accept the public, a smaller set than `usajobs_search_openings` reads. `keywords` matches titles and names, not announcement text.
 
 ## Services
 
@@ -581,7 +555,7 @@ Each is created by an `init…()` in `setup()`, read through a `get…()` access
 - `fetchPage(query | next, options)` → `{ rows, skipped, total?, next? }`, where `next` is a checked `URL` and `total` comes with a first page only; `fetchText(selector, options)`; `fetchCodeList(name, options)`. Options are `{ deadline, context, background? }`.
 - `fetchWithTimeout` with 35 seconds an attempt, or what is left of the call. The upstream gives up on a request at about 30 seconds of its own and answers 503, so waiting just past that sees the 503 rather than a bare timeout; the slowest success seen took 23.5. `Accept-Encoding: gzip`, and `User-Agent: usajobs-mcp-server/<version>`: the edge refuses some client names with a 403 HTML page.
 - `withRetry` outside, pacer inside: two retries for tool calls, five for background loads, 1-second base delay, `deadlineMs` from the remaining budget (10 minutes for a whole background load). The boundary covers fetch, parse, and validation of the envelope. A tool call that meets a slow 503 has room for one more try; the second retry is for the ones that fail at once.
-- Pacer: `maxConcurrent: 4`, `minStartGapMs: 250`, `maxQueueDepth: 100`, `cooldown: { baseMs: 2000, maxMs: 30000 }`, with `maxWaitMs` set to what is left of a tool call, so a wait that can't pay off is refused at once. No rate is published, and the terms bar an unreasonable burden. Four is a ceiling: the field test may lower it, not raise it.
+- Pacer: `maxConcurrent: 4`, `minStartGapMs: 250`, `maxQueueDepth: 100`, `cooldown: { baseMs: 2000, maxMs: 30000 }`, with `maxWaitMs` set to what is left of a tool call, so a wait that can't pay off is refused at once. No rate is published, and the terms bar an unreasonable burden. Four is a ceiling: it may be lowered, never raised.
 - The pacer's cooldown closes only on a `RateLimited` error, so the task inside it rethrows a 503 as one. That holds every queued request, not just the one that failed. Failures landing together each count, so four at once close it for 16 seconds.
 - `next` is followed only if it resolves to the same origin and to `/api/historicjoa`, ignoring case.
 - `isServingCallers` says whether a request that isn't background work is under way, its waits and retries included, and `onCallersServed(listener)` tells when the last one ends. The snapshot's load slows down by them.
@@ -604,10 +578,10 @@ Raw schemas (`raw-schemas.ts`) require only the control number, title, departmen
 
 - `<` before a letter, `/`, `!`, or `?` is escaped once look-alike pieces are joined, so escaped HTML can't come back as markup. Code elements are plain text, because their content would go unescaped.
 - Links other than `http`, `https`, and `mailto` render as their text. An image that isn't on the web, such as one pasted in as `data:`, renders as `(image: <its description>)` or `(image with no description)`, because what it shows is lost: one in 826111400 holds a whole list of competencies. A section with only such an image is therefore not blank. An address is written once, even when its link holds breaks or blocks: a link, a heading, and a table cell each stay on one line.
-- Control characters and the line separators U+0085, U+2028, and U+2029 become spaces, so every line ends in `\n` and can be quoted.
+- Control characters, the line separators U+0085, U+2028, and U+2029, and the characters that set the direction of text become spaces, so every line ends in `\n`, can be quoted, and reads in the order it was written in.
 - Emphasis closes on each line, with blanks outside it (`<b>one</b><b> </b>two`, in about 7% of the fields), and moves inward past punctuation that touches a letter: `**Note**:text`, since `**Note:**text` would show its asterisks.
 - Text is escaped at the start of a line only where the line starts. Nested lists are indented by the width of the marker.
-- Nothing recurses. Past 100 open elements a new parser takes over from that point, because the parser's time grows with the square of the depth; no text is lost. Real announcements reach 17. Only a table's head is padded to full width, since padding every row would multiply a wide one.
+- Nothing recurses. To bound parsing time, a new parser takes over past 100 open elements, from that point; no text is lost. Real announcements reach 17. Only a table's head is padded to full width, since padding every row would multiply a wide one.
 
 Checked over all 4,060 fields with markup in 502 announcements by rendering the Markdown again and comparing its text with the HTML's: no word lost or joined, no asterisk shown, 0.6 ms of CPU each, 20 KB of HTML to 17 KB of Markdown on average and 34 KB at most. 100 KB of open tags, attributes, signs, or rows takes under 0.1 seconds. Known limit: emphasis that changes several times inside one unbroken word can show its asterisks; no field had that. Conversion happens in the service, so both response surfaces carry the same string. `format()` prints it as a block quote under the section's heading, every line prefixed with `> `, so an agency's own headings can't pass for the server's.
 
@@ -678,7 +652,7 @@ Later pages of a result come from the cache; after expiry they are read again.
 - Reaches the canvas through `canvas.acquireShared(ctx, { onReplace })`: one canvas a tenant, its ID kept in `ctx.state` and never returned. `onReplace` deletes every `dataset/` record. Only staging creates a canvas; describe, query, and drop pass `create: false` and treat no canvas as no dataset.
 - **Datasets.** The first page of a history call with at least one match stages four tables under a fresh name, `df_` plus 10 random characters from `A-Z0-9` (about 3.7 × 10¹⁵ values), written as `<name>_announcements` and so on. The record `dataset/<name>` in `ctx.state` holds tables, counts, scope, times, and the ID of its canvas. A record whose canvas has been replaced is dropped when it is next read. Tables are never appended to; to compare windows, a query names several datasets.
 - **Expiry.** Six hours from staging, all four tables together. Describe, query, and drop first drop the datasets that have expired, staging does it while making room, and `registerTable({ ttlMs })`, whose window slides with use, is the backstop. A table can therefore stay for twelve hours when nobody calls, and its record is kept as long.
-- **Ceiling.** At most 200 datasets and 2,000,000 rows across all tables a tenant. Staging past either drops the oldest datasets first, so `expires_at` is the latest a dataset can last, and its description says so. A cached history call costs no upstream request, so without a ceiling one looping caller could fill the canvas and then the disk it spills to. A 10,000-announcement dataset measured about 90,000 rows and 12.5 MB, so the ceiling is under 300 MB of the canvas's default 1 GB. Searches that end at the same moment don't count each other, so they can go over until the next one.
+- **Ceiling.** At most 200 datasets and 2,000,000 rows across all tables a tenant. Staging past either drops the oldest datasets first, so `expires_at` is the latest a dataset can last, and its description says so. A cached history call costs no upstream request, so the pacer doesn't bound staging; this ceiling does. A 10,000-announcement dataset measured about 90,000 rows and 12.5 MB, so the ceiling is under 300 MB of the canvas's default 1 GB. Searches that end at the same moment don't count each other, so they can go over until the next one.
 - Staging is best-effort: a failure drops what was registered and returns the inline result without `dataset`. The record is written last, so a half-staged dataset is never visible. 10,000 announcements across four tables take about a quarter of a second of CPU. If DuckDB can't be loaded, the server starts and history answers, with the notice for failed staging.
 - A query over a dataset that expires or is dropped meanwhile finishes on the tables it started with.
 - A second page never stages.
@@ -717,15 +691,16 @@ Later pages of a result come from the cache; after expiry they are read again.
 | `USAJOBS_CACHE_DIR` | no, default the user's cache directory | where the copy of open announcements is kept |
 | `CANVAS_PROVIDER_TYPE` | no, default `duckdb` here | framework variable; `none` turns SQL off |
 | `CANVAS_DEFAULT_ROW_LIMIT` | no, default 10,000 | framework variable; below 1,000, which is what a query can ask for, the server doesn't start |
-| `USAJOBS_API_KEY`, `USAJOBS_API_EMAIL` | no | both needed for `usajobs_search_fulltext`; one alone leaves it off, with a startup warning |
 
 Booleans use `z.stringbool()`; blank counts as unset. `readToolGates()` runs before `createApp()` and parses only the variables that shape the tool list, through `parseEnvConfig()`, which loads `.env` first. It never calls `parseConfig()`, whose error for a bad framework variable would escape the framework's configuration banner. An invalid value reads as its default there and fails in `setup()` through `getServerConfig()`, behind that banner. The framework's own default for `CANVAS_PROVIDER_TYPE` is `none`, so where nobody has set it, `readToolGates()` also sets it to `duckdb` and calls `resetConfig()`.
 
-The `.mcpb` bundle ships without the DuckDB binary, so `manifest.json` sets `CANVAS_PROVIDER_TYPE=none` and the bundle runs without the dataframe tools. It has no setting for the drop tool, which could do nothing there. New variables go in `server.json`, `manifest.json`, and `.env.example` in the wave that adds them.
+The `.mcpb` bundle ships without the DuckDB binary, so `manifest.json` sets `CANVAS_PROVIDER_TYPE=none` and the bundle runs without the dataframe tools. It has no setting for the drop tool, which could do nothing there. Variables are declared in `server.json`, `manifest.json`, and `.env.example`.
 
 Intervals, sizes, and concurrency are named constants, not variables.
 
 **`createApp()`**: `name` and `title` `usajobs-mcp-server`; `sessionMode: 'stateless'`, since no tool asks for input mid-call; `usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' }`; `instructions`, `tools`, `setup`, `teardown`. No `websiteUrl`.
+
+The file of a tool that depends on the gates exports `build<Name>Tool(gates)` and the tool built with the default gates. `buildToolDefinitions()` uses the first; the second is for `lint:mcp`, which checks only exported definitions. A tool that doesn't depend on them is exported as it is. A tool sets `sourceUrl`, because the landing page would otherwise link a file named after the whole tool name.
 
 New dependencies: `@duckdb/node-api` `^2.0.1-r.1`, `htmlparser2` `^12.0.0`.
 
@@ -765,54 +740,10 @@ None. The gates that prevent a wrong conclusion (groups, title-only keywords, ca
 - Search: the group rules (public always included, internal only through `current_agency`, `targeted_only`), each `unknown` outcome, leave-one-out notices from both sources.
 - Inputs: a blank string, a lone string, and a comma-joined string for each kind of list.
 - History: one request for a small scope, the 1,500 and 10,000 boundaries, `too_broad` for one pair and for several, a deadline then resume without repeated requests, a deadline with no page read, no staging with a cursor.
-- Dataframes: another caller's dataset is unreachable by describe, SQL, `SHOW TABLES`, or an error message; each refused function, also quoted, and `range` allowed in `FROM`; a third query waiting while two run, then `sql_busy`; engine errors cut to 500 characters; out of memory; a column without a key of its own; staging that fails or is cancelled at any table leaves none behind; a replaced canvas; the oldest dataset dropped at the ceiling.
+- Dataframes: another caller's dataset is unreachable by describe, SQL, `SHOW TABLES`, or an error message; each refused function, also quoted or named in a text, and `range` allowed in `FROM`; a result at 10 MB and one byte over, for every type the engine has; the same rows, order, and errors as the SQL gives by itself; a third query waiting while two run, then `sql_busy`; engine errors cut to 500 characters; out of memory; a column without a key of its own; staging that fails or is cancelled at any table leaves none behind; a replaced canvas; the oldest dataset dropped at the ceiling.
 - Every declared error reason is raised by at least one test, and its recovery names only registered tools under every gate combination.
 - Both surfaces: for each tool, every value in `structuredContent` appears in `content[]`.
 - Limits: cap and cap + 1 with clamping on and off; the advertised schema has no `maximum` with it on.
-
-## Implementation Order
-
-Each wave ends with a server that builds, starts, and passes `devcheck` and its tests.
-
-**Wave 1 — reference data and shared parsing.** Delete the scaffold's echo tools, resources, prompt, and tests.
-
-| Files |
-|:------|
-| `src/index.ts` · `src/config/server-config.ts` · `src/mcp-server/server-instructions.ts` |
-| `src/services/usajobs/`: `usajobs-client.ts`, `raw-schemas.ts`, `upstream-errors.ts`, `deadline.ts`, `eastern-date.ts` |
-| `src/services/reference/`: `code-names.ts`, `code-lists.ts`, `hiring-paths.ts`, `statuses.ts`, `gs-grades.ts`, `us-states.ts`, `agency-acronyms.ts`, `resolve.ts`, `reference-topics.ts` |
-| `src/services/announcements/`: `announcement.ts` (type and normalizer), `word-match.ts` |
-| `src/mcp-server/tools/shared/`: `page-limit.ts`, `cursor.ts`, `input-edges.ts`, `attribution.ts`, `announcement-row.ts`; `filter-codes.ts` in wave 2 |
-| `src/mcp-server/tools/definitions/`: `index.ts` (`buildToolDefinitions`), `list-reference.tool.ts` |
-
-`open_announcements`, `counts_as_of`, the `snapshot` and `keywords` coverage entries, and series candidates drawn from open titles arrive in wave 2, the `history` entry in wave 3. Each comes with its words in the `topic` description, which until then says only what `coverage` holds. In every wave the instructions, notices, and recovery text name only tools that exist by then.
-
-The file of a tool that depends on the gates exports `build<Name>Tool(gates)` and the tool built with the default gates. `buildToolDefinitions()` uses the first; the second is for `lint:mcp`, which checks only exported definitions. A tool that doesn't depend on them is exported as it is. A tool sets `sourceUrl`, because the landing page would otherwise link a file named after the whole tool name.
-
-**Wave 2 — search and get**
-
-| Files |
-|:------|
-| `src/services/windows/`: `window-reader.ts` (the resumable page chain), `window-cache.ts` (what is kept and for how long, and splitting), `window-store.ts` (one call's reads), `scope-pairs.ts`, all shared with history |
-| `src/services/openings/`: `listing.ts` (the open set as a value, its counts, series from titles), `openings-load.ts` (one resumable load), `openings-snapshot.ts` (age, waiting, refresh), `snapshot-file.ts`, `openings-source.ts` (the snapshot, or a search's own scope read live), `search-openings.ts` (one search: groups, page, counts), `search-notices.ts` |
-| `src/services/announcements/`: `filters.ts` with `filter-outcome.ts`, `place-filter.ts`, and `grades.ts`, `filter-rows.ts` (the one pass), `row-order.ts` (sorts and pages), all shared with history; `announcement-lookup.ts` (an ID to a record and its text), `announcement-text.ts`, `html-to-markdown.ts` |
-| `src/mcp-server/tools/definitions/`: `search-openings.tool.ts`, `get-announcement.tool.ts` |
-
-**Wave 3 — history and dataframes**
-
-| Files |
-|:------|
-| `src/services/history/`: `history-plan.ts` (dates, windows, too broad or not), `search-history.ts` (one search: matches, page, counts), `history-summary.ts` (the counts), `history-notices.ts` |
-| `src/services/announcements/rank.ts` (values by how often they occur) · `src/mcp-server/tools/shared/`: `filter-fields.ts` (the filter inputs), both shared with search; `markdown-table.ts` |
-| `src/services/canvas-bridge/`: `canvas-bridge.ts` (what tools call), `dataset-tables.ts` (the four tables, column by column), `dataset-store.ts` (records, expiry, ceiling), `dataset-name.ts`, `sql-query.ts` (turns and deadlines), `sql-guard.ts` (refused functions), `sql-errors.ts` |
-| `src/mcp-server/tools/shared/sql-table.ts` |
-| `src/mcp-server/tools/definitions/`: `search-history.tool.ts`, `dataframe-describe.tool.ts`, `dataframe-query.tool.ts`, `dataframe-drop.tool.ts` |
-
-The server is complete and releasable here.
-
-**Wave 4 — full text**, once a key exists and F1 to F9 are settled: `src/services/fulltext/fulltext-client.ts`, `fulltext-row.ts`, and `src/mcp-server/tools/definitions/search-fulltext.tool.ts`, plus its gate and variables. No other tool changes.
-
-Tests mirror these paths under `tests/`.
 
 ## Workflow Analysis
 
@@ -855,14 +786,16 @@ A day of an HTTP server's refreshes is about 270 requests.
 - **Pay plans are counted by year apart from `pay[]`.** Pay groups are many (72 in 500 announcements of one agency and series), so a plan used once or twice a year falls outside the largest 40.
 - **A too-broad scope is a result, not an error.** Its counts often answer the question.
 - **Each history call stages its own immutable dataset.** The canvas has no append, all datasets share one canvas, and SQL can name several, so an input for adding to an earlier dataset would add states without adding ability.
-- **The dataset name is the credential.** `acquireShared` puts every unauthenticated HTTP caller on one canvas, so returning its ID would open everyone's tables. Unguessable names, no listing in any mode, and denied catalogs keep datasets apart.
+- **The dataset name is the credential.** `acquireShared` puts every unauthenticated HTTP caller on one canvas, so its ID is never returned. Unguessable names, no listing in any mode, and denied catalogs keep datasets apart.
 - **DataCanvas covers history only.** Those rows get grouped and compared. Openings are find-then-read.
 - **Five SQL error reasons, not eleven.** The caller has five possible next steps; the message still says which rule was hit.
-- **Functions that build to a size are refused by name.** That stops the careless call. An interrupt, DuckDB's own time limit, and a shorter limit on the SQL text were tried in its place and don't.
+- **A result over 10 MB is an error, not a shorter page.** Rows cut at a size would look like all there is, and `limit` would no longer say how many to expect. The caller can shorten text or lower `limit`.
+- **The engine measures a result while it makes it.** Counting first would run every query twice, and keeping the rows in a table first would hold what the limit is there to keep out.
+- **Functions that build to a size are refused by name.** The names are in the statement, so the refusal comes before anything runs and can say what works instead.
 - **`usajobs_get_announcement` takes one ID.** The upstream takes one per request and needs two requests each, so a batch would hide slow calls.
 - **No partial snapshot.** Wrong totals with no visible cause are worse than a retry. A scoped read is not one: it holds all of a smaller set.
-- **A renderer of our own, over a converter library.** `turndown` flattens tables without a plugin, and nurse and physician announcements put grade requirements in them. `node-html-markdown` needed nearly every rule replaced and its tags balanced beforehand, since its parser takes 20 seconds on 8 KB of unclosed tags.
-- **`htmlparser2` over `parse5`.** `parse5` repairs markup as a browser does, but none of 4,060 real fields was malformed, and that repair rebuilds every open `<b>` in each paragraph: about 60 KB of markup exhausted 2 GB. `htmlparser2` streams events and builds no tree.
+- **A renderer of our own, over a converter library.** `turndown` flattens tables without a plugin, and nurse and physician announcements put grade requirements in them. `node-html-markdown` needed nearly every rule replaced and its tags balanced beforehand.
+- **`htmlparser2` over `parse5`.** `parse5` repairs markup as a browser does, but none of 4,060 real fields was malformed, so the repair would add cost and nothing else. `htmlparser2` streams events and builds no tree.
 - **The page-size helper lives in this server.** Framework 0.13.27 exports none.
 
 ## Known Limitations
@@ -875,7 +808,7 @@ A day of an HTTP server's refreshes is about 270 requests.
 - An advertised range can span several grades and localities. It isn't an offer, and medians describe announcements, not salaries paid.
 - USAJOBS has occupational series and no SOC codes, so comparing with outside pay needs a mapping from elsewhere.
 - A table cell that spans rows or columns counts as one cell, so the cells after it move left. None of the tables in 500 announcements had one.
-- SQL is bounded by its deadline, the row cap, and the canvas memory limit, not by the width of a value. A server open to the public should run with a memory limit on its process.
+- SQL is bounded by its deadline, the row cap, the size of a result, and the canvas memory limit. A server open to the public should also run with a memory limit on its process.
 
 ## API Reference
 

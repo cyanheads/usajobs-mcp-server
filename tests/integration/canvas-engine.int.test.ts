@@ -1,6 +1,7 @@
 /**
  * @fileoverview Tests of SQL that need more of the engine than a unit test has time for: a query
- * that can't be interrupted, and everything the engine offers that could list its tables.
+ * that is still being planned when its time is up, and everything the engine offers that could
+ * list its tables.
  * @module tests/integration/canvas-engine.int.test
  */
 
@@ -15,7 +16,7 @@ import { SECOND } from '../helpers/openings.js';
 describe('a query that the engine is still planning', () => {
   const canvas = useCanvas();
 
-  /** Adds up 27 million numbers while it is planned, which takes the engine a good part of a second. */
+  /** Takes the engine longer to plan than the clock of this test takes to move on. */
   const STUBBORN = `SELECT ${sumOver('a', sumOver('b', sumOver('c', 'a * b % (c + 1)')))} AS n`;
   function sumOver(name: string, term: string): string {
     return `list_sum(list_transform([${Array.from({ length: 300 }, (_, n) => n).join()}], lambda ${name}: ${term}))`;

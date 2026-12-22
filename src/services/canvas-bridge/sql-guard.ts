@@ -1,6 +1,6 @@
 /**
- * @fileoverview Refuses the few functions that a canvas with many callers can't afford, beyond
- * those the framework's SQL gate refuses. It reads the engine's parse of the statement, so
+ * @fileoverview Refuses a few functions, beyond those the framework's SQL gate refuses, so that
+ * the staged data decides what a query takes. It reads the engine's parse of the statement, so
  * quotes, case, and comments around a name make no difference.
  * @module services/canvas-bridge/sql-guard
  */
@@ -21,8 +21,7 @@ interface Refusal {
 
 /**
  * An argument sets the size of what these build, or how a text in it is nested, and not how much
- * data goes in. For `format` and `printf` it is in the format text. The staged rows don't bound
- * it, and the engine doesn't count it against its memory limit.
+ * data goes in. For `format` and `printf` it is in the format text.
  */
 const UNBOUNDED = 'because nothing limits the size of what it builds';
 
@@ -33,7 +32,7 @@ const LONG_TEXTS: Refusal = {
 const IDLE: Refusal = {
   why: 'because it only waits, and other queries wait for their turn meanwhile',
 };
-/** In FROM these give rows a batch at a time, which the deadline and the row limit do stop. */
+/** In FROM these give rows a batch at a time, within the deadline and the row limit. */
 const rowSource = (name: string): Refusal => ({
   why: UNBOUNDED,
   only: 'outside FROM',
@@ -94,7 +93,7 @@ const AGGREGATE_CALLERS: ReadonlySet<unknown> = new Set([
   'list_aggregate',
 ]);
 
-/** Each grouping has a table of its own in the engine, and CUBE makes two to the power of its columns. */
+/** CUBE makes two to the power of its columns, so seven columns are too many. */
 const MAX_GROUPINGS = 64;
 
 /** The type of a node that changes data. A SELECT can have one in its WITH. */

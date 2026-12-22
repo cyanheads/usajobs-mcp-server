@@ -1,7 +1,7 @@
 /**
- * @fileoverview Keeps the result of a caller's SQL to a size the process can hold. The canvas
- * reads as many rows as it is asked for, whatever is in them. So the engine adds up their size as
- * it makes them, and ends the query when it is too much, before any of them is read.
+ * @fileoverview Keeps the result of a caller's SQL to a size that a call can return. The engine
+ * adds up the size of the rows as it makes them, and ends the query when it is too much, before
+ * any of them is read.
  * @module services/canvas-bridge/result-size
  */
 
@@ -18,10 +18,10 @@ import { quoteText } from './sql-text.js';
 /** The most a result may hold. A thousand rows of every announcement column come to about 1 MB. */
 const MAX_BYTES = 10_000_000;
 
-/** The engine sets memory aside for each column, whatever is in it. */
+/** Far more than all the staged tables have together. */
 const MAX_COLUMNS = 1000;
 
-/** The engine plans each of these from the top of the row again, and nothing can stop it while it plans. */
+/** Keeps the SQL that measures a row short. */
 const MAX_INNER_LISTS = 50;
 const LISTS: ReadonlySet<string> = new Set(['ARRAY', 'LIST', 'MAP']);
 
@@ -196,8 +196,8 @@ function withLimits(sql: string, columns: readonly Type[], limit: number): strin
 
 /**
  * The size of the values at a place, told without writing them out. Every type that isn't here
- * has values of a fixed length. What is in lists is taken out of them one level at a time, because
- * the engine plans twice as long for each function inside a function.
+ * has values of a fixed length. What is in lists is taken out of them one level at a time, so that
+ * no function in that SQL is deep inside others.
  */
 function sizeOf({ children, type_name }: Type, place: Place): Size {
   const { one } = place;
