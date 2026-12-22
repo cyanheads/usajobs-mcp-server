@@ -4,7 +4,7 @@
  * @module tests/services/openings/listing.test
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { type Announcement, normalizeAnnouncement } from '@/services/announcements/announcement.js';
 import {
   countOpenings,
@@ -131,6 +131,19 @@ describe('seriesFromTitles', () => {
     // Every one of them is at the Bureau of Imaginary Tides, Department of Invented Affairs.
     expect(find(['imaginary'])).toEqual([]);
     expect(find(['harbor', 'tides'])).toEqual([]);
+  });
+
+  it('compares each word once, however often it comes', () => {
+    const startsWith = vi.spyOn(String.prototype, 'startsWith');
+    const compared = (words: string[]) => {
+      startsWith.mockClear();
+      expect(find(words)).toEqual(['0303', '5784', '0302']);
+      return startsWith.mock.calls.length;
+    };
+    const once = compared(['harbor']);
+    expect(once).toBeGreaterThan(0);
+    expect(compared(Array(20).fill('harbor'))).toBe(once);
+    startsWith.mockRestore();
   });
 
   it('gives nothing for no words, rather than every series', () => {

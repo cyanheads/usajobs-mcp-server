@@ -8,15 +8,18 @@ import type { CanvasInstance } from '@cyanheads/mcp-ts-core/canvas';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { dataframeQueryTool } from '@/mcp-server/tools/definitions/dataframe-query.tool.js';
-import { useCanvas } from '../helpers/canvas.js';
+import { runs, useCanvas } from '../helpers/canvas.js';
 import { track, until } from '../helpers/clock.js';
 import { SECOND } from '../helpers/openings.js';
 
 describe('a query that the engine is still planning', () => {
   const canvas = useCanvas();
 
-  /** Compares long texts while it is planned, which takes the engine a good part of a second. */
-  const STUBBORN = `SELECT list_sum(list_transform([${Array.from({ length: 20 }, (_, n) => n).join()}], lambda n: levenshtein('${'ab'.repeat(1000)}' || n, '${'ba'.repeat(1000)}'))) AS n`;
+  /** Adds up 27 million numbers while it is planned, which takes the engine a good part of a second. */
+  const STUBBORN = `SELECT ${sumOver('a', sumOver('b', sumOver('c', 'a * b % (c + 1)')))} AS n`;
+  function sumOver(name: string, term: string): string {
+    return `list_sum(list_transform([${Array.from({ length: 300 }, (_, n) => n).join()}], lambda ${name}: ${term}))`;
+  }
 
   it('is given up after 50 seconds, and keeps its turn until the engine is done', async () => {
     await canvas.stage([{}]);
@@ -25,7 +28,7 @@ describe('a query that the engine is still planning', () => {
     const send = (sql: string) => track(canvas.bridge.query(sql, 5, canvas.context()));
 
     const queries = [send(STUBBORN), send(STUBBORN)];
-    await until(() => sent.mock.calls.filter(([sql]) => sql === STUBBORN).length === 2);
+    await until(() => sent.mock.calls.filter(([sql]) => runs(sql, STUBBORN)).length === 2);
     await vi.advanceTimersByTimeAsync(30 * SECOND);
     expect(queries.map(({ result }) => result)).toEqual([undefined, undefined]);
 
@@ -86,4 +89,41 @@ describe('what the engine offers', () => {
       expect(answers.filter(({ isRefused, isSilent }) => !(isRefused && isSilent))).toEqual([]);
     },
   );
+});
+
+describe('the engine', () => {
+  const canvas = useCanvas();
+
+  it('has no macro that calls a refused function, but those that are refused themselves', async () => {
+    const engine = await (await DuckDBInstance.create(':memory:')).connect();
+    const rows = await engine.runAndReadAll(
+      `WITH macros AS (
+       SELECT function_name AS name, CASE function_type WHEN 'macro' THEN 'SELECT ' ELSE '' END || macro_definition AS body
+       FROM duckdb_functions() WHERE macro_definition IS NOT NULL
+     )
+     SELECT DISTINCT name, unnest(regexp_extract_all(json_serialize_sql(body)::VARCHAR, '"function_name":"([^"]+)"', 1)) FROM macros ORDER BY ALL`,
+    );
+    engine.closeSync();
+    const calls = rows.getRowsJson() as [macro: string, called: string][];
+    expect(calls.length).toBeGreaterThan(100);
+
+    await canvas.stage([{}]);
+    const refused = new Set<string>();
+    for (const name of new Set(calls.flat())) {
+      // Quoted, because some are operators.
+      for (const sql of [`SELECT "${name}"()`, `FROM "${name}"()`]) {
+        const { message } = await canvas.bridge.query(sql, 1, canvas.context()).then(
+          () => ({ message: '' }),
+          (error: Error) => error,
+        );
+        if (message.startsWith(`${name}() is refused here`)) refused.add(name);
+      }
+    }
+
+    expect(refused.size).toBeGreaterThan(5);
+    // The one that is left counts the places of a list that is there already.
+    expect(calls.filter(([macro, called]) => refused.has(called) && !refused.has(macro))).toEqual([
+      ['generate_subscripts', 'generate_series'],
+    ]);
+  });
 });

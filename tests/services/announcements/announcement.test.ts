@@ -140,6 +140,12 @@ describe('text', () => {
     ['ends in a blank with its bytes misread', 'Tide Clerk\u00c2\u00a0', 'Tide Clerk'],
     ['has a letter with its bytes misread', 'R\u00c3\u00a9sum\u00c3\u00a9 Clerk', 'Résumé Clerk'],
     ['has blanks of its own', 'Tide  Clerk', 'Tide  Clerk'],
+    ['has an escape sequence', 'Tide\u001b[8m Clerk', 'Tide [8m Clerk'],
+    ['has several control characters in a row', 'Tide\u0000\u0007\t\u009bClerk', 'Tide Clerk'],
+    ['ends in one', 'Tide Clerk\u0000', 'Tide Clerk'],
+    ['has a stretch set right to left', 'Tide \u202eClerk\u202c', 'Tide  Clerk'],
+    ['has one set apart', '\u2067Tide\u2069Clerk', 'Tide Clerk'],
+    ['has one with its bytes misread', 'Tide\u00e2\u0080\u00aeClerk', 'Tide Clerk'],
   ])('that %s is one tidy line', (_, published, tidy) => {
     const record = toAnnouncement({
       positionTitle: published,
@@ -156,6 +162,14 @@ describe('text', () => {
       locations: [{ city: tidy, state: tidy }],
     });
   });
+});
+
+it('counts text that shows nothing as none', () => {
+  for (const unseen of ['\u0000', '\u001b\u202e', '\u2066 \u2069', '\u202a\u202b\u202c\u202d']) {
+    const record = toAnnouncement({ hiringSubelementName: unseen, workSchedule: unseen });
+    expect(record).not.toHaveProperty('organization', expect.anything());
+    expect(record).not.toHaveProperty('workSchedule', expect.anything());
+  }
 });
 
 describe('grades', () => {
@@ -209,6 +223,12 @@ it.each([
   ['', undefined],
 ])('%j openings are %j', (published, openings) => {
   expect(toAnnouncement({ totalOpenings: published }).totalOpenings).toBe(openings);
+});
+
+it('reads a long run of zeros that is no number as text', () => {
+  const zeros = '0'.repeat(1_000_000);
+  expect(toAnnouncement({ totalOpenings: `${zeros} or so` }).totalOpenings).toBe(`${zeros} or so`);
+  expect(toAnnouncement({ totalOpenings: `${zeros}7` }).totalOpenings).toBe('7');
 });
 
 it.each([

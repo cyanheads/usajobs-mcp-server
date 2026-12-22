@@ -7,8 +7,9 @@ import type { CanvasInstance, QueryResult } from '@cyanheads/mcp-ts-core/canvas'
 import { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createPacer } from '@cyanheads/mcp-ts-core/utils';
 import { Deadline } from '../usajobs/deadline.js';
+import { readRows } from './result-size.js';
 import { nameNotAllowed, queryTooHeavy, sqlBusy, toSqlError } from './sql-errors.js';
-import { assertAllowed } from './sql-guard.js';
+import { checkStatement } from './sql-guard.js';
 
 /** The most rows a query can ask for. */
 export const MAX_SQL_ROWS = 1000;
@@ -90,7 +91,10 @@ async function runInterruptibly(
   using deadline = new Deadline(caller, RUN_BUDGET_MS);
   const { signal } = deadline;
   try {
-    await assertAllowed(canvas, sql, signal);
+    if (await checkStatement(canvas, sql, signal)) {
+      return await readRows(canvas, sql, limit, signal);
+    }
+    // The canvas refuses what isn't one SELECT, and says why.
     return await canvas.query(sql, { denySystemCatalogs: true, rowLimit: limit, signal });
   } catch (error) {
     caller.throwIfAborted();

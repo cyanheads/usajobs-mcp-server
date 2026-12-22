@@ -1,8 +1,10 @@
 /**
  * @fileoverview Filter values that name nothing and come close to nothing, with what a caller of
- * either search is told to do about each.
+ * either search is told to do about each, and values that hold more than a list takes.
  * @module tests/helpers/filter-codes
  */
+
+import { code } from './usajobs-records.js';
 
 /** Calls whose error has no candidates, and the recovery that says so. */
 export const MISSES_WITHOUT_CANDIDATES: [input: Record<string, unknown>, hint: string][] = [
@@ -23,3 +25,19 @@ export const MISSES_WITHOUT_CANDIDATES: [input: Record<string, unknown>, hint: s
     'Call usajobs_list_reference with topic pay_plans to find the code; without a pay plan, grades are compared in GS.',
   ],
 ];
+
+/** One series more than a list takes. */
+export const TOO_MANY_SERIES = Array.from({ length: 61 }, (_, index) =>
+  code({ Code: `${9000 + index}`, Value: `Kite Making ${index}` }),
+);
+
+/** All of them in two values, and what a caller of either search is told. */
+export const TOO_MANY_IN_TWO = {
+  input: { series: [TOO_MANY_SERIES.slice(0, 40), TOO_MANY_SERIES.slice(40)].map(joined) },
+  message:
+    'series names more than 60 entries once its values are split at their commas. A list takes at most 60.',
+};
+
+function joined(entries: typeof TOO_MANY_SERIES): string {
+  return entries.map(({ Code }) => Code).join(',');
+}

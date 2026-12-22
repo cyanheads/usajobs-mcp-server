@@ -97,7 +97,7 @@ export function buildDataframeQueryTool({ clampLimits }: Pick<ToolGates, 'clampL
       {
         reason: 'query_too_heavy',
         code: JsonRpcErrorCode.ValidationError,
-        when: 'The query ran for 30 seconds or out of memory.',
+        when: 'The query ran for 30 seconds or out of memory, or its result is larger than a call can return.',
         recovery:
           'Aggregate or filter before joining, and join on control_number, so that the query has fewer rows to go through.',
         retryable: false,

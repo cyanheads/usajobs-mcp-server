@@ -8,7 +8,7 @@ import type { CanvasInstance } from '@cyanheads/mcp-ts-core/canvas';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { describe, expect, it, vi } from 'vitest';
 import { disposeCanvasBridge } from '@/services/canvas-bridge/canvas-bridge.js';
-import { useCanvas } from '../../helpers/canvas.js';
+import { runs, useCanvas } from '../../helpers/canvas.js';
 import { type Tracked, track, until } from '../../helpers/clock.js';
 import { SECOND } from '../../helpers/openings.js';
 
@@ -39,7 +39,7 @@ describe('with the memory it needs', () => {
     const instance = await canvas.service.acquireShared(canvas.context(), { create: false });
     const sent = vi.spyOn(Object.getPrototypeOf(instance) as CanvasInstance, 'query');
     const queries: [Query, Query] = [await send(ENDLESS), await send(ENDLESS)];
-    await until(() => sent.mock.calls.filter(([sql]) => sql === ENDLESS).length === 2);
+    await until(() => sent.mock.calls.filter(([sql]) => runs(sql, ENDLESS)).length === 2);
     sent.mockRestore();
     return queries;
   }

@@ -743,6 +743,35 @@ describe('what an agency writes', () => {
     const lines = markdownOf(result).split(LINE_END);
     expect(lines.filter((one) => /^(?:# |\*\*Found)/.test(one))).toEqual(['**Found:** yes']);
   });
+
+  it('has no character that hides or turns around what is beside it, in any field', async () => {
+    const UNSEEN = /[^\P{Cc}\n]|[\u{202a}-\u{202e}\u{2066}-\u{2069}]/u;
+    const odd = 'ZZZ\u001b[8mshown\u0000esrever\u202eapart\u2069ZZZ';
+    const line = 'ZZZ [8mshown esrever apart ZZZ';
+    publish(Object.fromEntries(FIELDS.map((field) => [field, odd])), {
+      announcementNumber: odd,
+      positionTitle: odd,
+      hiringAgencyName: odd,
+      hiringSubelementName: odd,
+      positionlocations: [location(odd, odd)],
+      ...openTo(odd),
+    });
+    const result = await call({ id: ID });
+    expect(dataOf<Data>(result)).toMatchObject({
+      announcement: {
+        announcement_number: line,
+        title: line,
+        agency: line,
+        organization: line,
+        locations: [`${line}, ${line}`],
+        open_to: [line],
+      },
+    });
+    expect(plainText(result)).toContain(`Announcement number: ${line}`);
+    expect(markdownOf(result)).not.toMatch(UNSEEN);
+    const texts = leavesOf(result.structuredContent).map(([, value]) => value);
+    expect(texts.filter((value) => typeof value === 'string' && UNSEEN.test(value))).toEqual([]);
+  });
 });
 
 describe('who may apply', () => {

@@ -7,6 +7,7 @@
 
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import type { RawAnnouncementText } from '../usajobs/raw-schemas.js';
+import { blankUnseen, trimBlanks } from './blank-text.js';
 import { htmlToMarkdown, toLinkTarget } from './html-to-markdown.js';
 import { repairMisread } from './misread-text.js';
 
@@ -29,9 +30,6 @@ type RawField = string | null | undefined;
 
 /** What USAJOBS puts between the items of a list. */
 const LIST_SEPARATOR = /(?:^|\s)\|(?=\s|$)/;
-
-/** Blanks and control characters at either end of a field. */
-const PADDING = /^[\s\p{Cc}]+|[\s\p{Cc}]+$/gu;
 
 const LINE_BREAK = /\r\n?|[\v\f\u{85}\p{Zl}\p{Zp}]/gu;
 
@@ -75,7 +73,7 @@ export function readClarification(raw: RawAnnouncementText): string | undefined 
 /** The text of a field, or `undefined` when there is nothing to see in it. */
 function published(field: RawField): string | undefined {
   // Repaired first, because half of a misread character can look like a blank.
-  return (field && repairMisread(field).replace(PADDING, '')) || undefined;
+  return (field && trimBlanks(repairMisread(field))) || undefined;
 }
 
 function fromHtml(field: RawField): string | undefined {
@@ -84,10 +82,8 @@ function fromHtml(field: RawField): string | undefined {
 }
 
 function fromPlainText(field: RawField): string | undefined {
-  return published(field)
-    ?.replace(LINE_BREAK, '\n')
-    .replace(/[^\P{Cc}\n]/gu, ' ')
-    .trim();
+  const text = published(field);
+  return text && blankUnseen(text.replace(LINE_BREAK, '\n')).trim();
 }
 
 /** Plain text as one line of Markdown. */

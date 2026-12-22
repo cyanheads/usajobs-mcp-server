@@ -17,18 +17,23 @@ import { seriesFromTitles } from '../../../services/openings/listing.js';
 import { getOpeningsSnapshot } from '../../../services/openings/openings-snapshot.js';
 import { type CodeEntry, getCodeLists } from '../../../services/reference/code-lists.js';
 import {
+  agencyNamed,
   type CodeKind,
   describeMiss,
+  payPlanNamed,
   type Resolution,
   resolveAgency,
   resolvePayPlan,
   resolveSeries,
   resolveState,
+  seriesNamed,
+  stateNamed,
 } from '../../../services/reference/resolve.js';
 import type { UsState } from '../../../services/reference/us-states.js';
 import type { Deadline } from '../../../services/usajobs/deadline.js';
 import { isUmbrella } from '../../../services/windows/scope-pairs.js';
 import { codeWithName } from './attribution.js';
+import { MAX_LIST_VALUES } from './input-edges.js';
 
 /** The filters that hold codes or names, as the caller typed them. */
 export interface CodeInputs {
@@ -78,7 +83,8 @@ const HINTS_WITHOUT_CANDIDATES: Partial<Record<CodeKind, string>> = {
 };
 
 /** What a tool that calls {@link resolveFilterCodes} declares, beside `upstream_unavailable`. */
-export type FilterCodeReason = (typeof MISS_REASONS)[CodeKind] | 'mixed_pay_plans';
+export type FilterCodeReason =
+  (typeof MISS_REASONS)[CodeKind] | 'mixed_pay_plans' | 'too_many_values';
 
 export interface FilterCodeOptions {
   readonly deadline: Deadline;
@@ -100,13 +106,19 @@ export async function resolveFilterCodes(
   inputs: CodeInputs,
   options: FilterCodeOptions,
 ): Promise<FilterCodes> {
-  const states = inputs.states && settle(resolveEach(inputs.states, resolveState), options);
-  const [agencies, grades, series] = await Promise.all([
-    resolveAgencies(inputs, options),
-    resolveGrades(inputs, options),
-    resolveSeriesCodes(inputs, options),
-  ]);
-  return { ...agencies, ...grades, series, states };
+  try {
+    const lookup = { named: stateNamed, resolve: resolveState };
+    const states = inputs.states && resolveEach('states', inputs.states, lookup, options);
+    const [agencies, grades, series] = await Promise.all([
+      resolveAgencies(inputs, options),
+      resolveGrades(inputs, options),
+      resolveSeriesCodes(inputs, options),
+    ]);
+    return { ...agencies, ...grades, series, states };
+  } catch (error) {
+    if (error instanceof UnknownValue) settle(error.resolve(), options);
+    throw error;
+  }
 }
 
 /**
@@ -165,15 +177,18 @@ async function resolveAgencies(
 ): Promise<Pick<FilterCodes, 'agencies' | 'currentAgency'>> {
   if (!agencies && employer === undefined) return {};
   const list = await getCodeLists().read('agencies', options.deadline);
-  const resolve = (typed: string): Resolution<ResolvedAgency> => {
-    const found = resolveAgency(typed, list, options.refuseGroups ? isUmbrella : undefined);
-    if (!found.resolved) return found;
-    const { entry } = found;
-    return { resolved: true, entry: { ...entry, target: toAgencyTarget(entry, list) } };
+  const isRefused = options.refuseGroups ? isUmbrella : undefined;
+  const lookup: Lookup<CodeEntry> = {
+    named: (typed) => agencyNamed(typed, list, isRefused),
+    resolve: (typed) => resolveAgency(typed, list, isRefused),
   };
+  const withTarget = (entry: CodeEntry): ResolvedAgency => ({
+    ...entry,
+    target: toAgencyTarget(entry, list),
+  });
   return {
-    agencies: agencies && settle(resolveEach(agencies, resolve), options),
-    currentAgency: employer === undefined ? undefined : settle(resolve(employer), options),
+    agencies: agencies && resolveEach('agencies', agencies, lookup, options).map(withTarget),
+    currentAgency: employer === undefined ? undefined : withTarget(find(employer, lookup)),
   };
 }
 
@@ -188,10 +203,11 @@ async function resolveSeriesCodes(
   ]);
   // Titles of open jobs suggest series, when a listing of them is at hand.
   const fromTitles = listing && seriesFromTitles(listing);
-  return settle(
-    resolveEach(series, (typed) => resolveSeries(typed, list, fromTitles)),
-    options,
-  );
+  const lookup: Lookup<CodeEntry> = {
+    named: (typed) => seriesNamed(typed, list),
+    resolve: (typed) => resolveSeries(typed, list, fromTitles),
+  };
+  return resolveEach('series', series, lookup, options);
 }
 
 /** A grade can name its plan, as in `WG-10`, but the call must keep to one. */
@@ -223,7 +239,38 @@ async function resolvePlan(
   // Known without the list, so that most searches by grade don't have to wait for it.
   if (typed.toUpperCase() === DEFAULT_PAY_PLAN) return { code: DEFAULT_PAY_PLAN };
   const list = await getCodeLists().read('pay_plans', options.deadline);
-  return settle(resolvePayPlan(typed, list), options);
+  return find(typed, {
+    named: (plan) => payPlanNamed(plan, list),
+    resolve: (plan) => resolvePayPlan(plan, list),
+  });
+}
+
+/** How one kind of code is found. */
+interface Lookup<T> {
+  /** The entry a value names, if it names one. */
+  readonly named: (value: string) => T | undefined;
+  /** The same, with something to choose from if it doesn't. That takes a look at the whole list. */
+  readonly resolve: (value: string) => Resolution<T>;
+}
+
+/**
+ * A value that names no entry, or several. The inputs are resolved side by side, and the first of
+ * these ends the call, so only that one has something suggested for it.
+ */
+class UnknownValue extends Error {
+  readonly resolve: () => Resolution<unknown>;
+
+  constructor(value: string, lookup: Lookup<unknown>) {
+    super(`No entry, or several, for ${JSON.stringify(value)}`);
+    this.resolve = () => lookup.resolve(value);
+  }
+}
+
+/** The entry a value names. Throws an {@link UnknownValue} if it doesn't name one. */
+function find<T>(value: string, lookup: Lookup<T>): T {
+  const entry = lookup.named(value);
+  if (!entry) throw new UnknownValue(value, lookup);
+  return entry;
 }
 
 /** The entry, or the tool's error for a miss. */
@@ -240,35 +287,53 @@ function settle<T>(resolution: Resolution<T>, { fail }: FilterCodeOptions): T {
 }
 
 /**
- * The entries of all values, each once, or the first miss. A value can be several joined by
- * commas (`2210, 1550`). It is tried whole first, because names can contain commas.
+ * The entries of all values, each once. A value can be several joined by commas (`2210, 1550`).
+ * It is tried whole first, because names can contain commas. Each distinct value is looked up
+ * once.
+ *
+ * @throws An {@link UnknownValue} for the first that is unknown whole and in parts.
  */
 function resolveEach<T extends { readonly code: string }>(
+  parameter: 'agencies' | 'series' | 'states',
   values: readonly string[],
-  resolve: (value: string) => Resolution<T>,
-): Resolution<T[]> {
+  lookup: Lookup<T>,
+  { fail }: FilterCodeOptions,
+): T[] {
+  const known = new Map<string, T | undefined>();
+  const lookUp = (value: string) => {
+    if (!known.has(value)) known.set(value, lookup.named(value));
+    return known.get(value);
+  };
   const entries = new Map<string, T>();
-  for (const value of values) {
-    const found = resolveJoined(value, resolve);
-    if (!found.resolved) return found;
-    for (const entry of found.entry) entries.set(entry.code, entry);
+  for (const value of new Set(values)) {
+    const found = lookUpJoined(value, lookUp);
+    if (!found) throw new UnknownValue(value, lookup);
+    for (const entry of found) entries.set(entry.code, entry);
+    if (entries.size > MAX_LIST_VALUES) {
+      throw fail(
+        'too_many_values',
+        `${parameter} names more than ${MAX_LIST_VALUES} entries once its values are split at their commas. A list takes at most ${MAX_LIST_VALUES}.`,
+      );
+    }
   }
-  return { resolved: true, entry: [...entries.values()] };
+  return [...entries.values()];
 }
 
-function resolveJoined<T>(
-  value: string,
-  resolve: (value: string) => Resolution<T>,
-): Resolution<T[]> {
-  const whole = resolve(value);
-  if (whole.resolved) return { resolved: true, entry: [whole.entry] };
+/** The entry a value names whole, or the entries of all its parts. Undefined if one is unknown. */
+function lookUpJoined<T>(value: string, lookUp: (value: string) => T | undefined): T[] | undefined {
+  const whole = lookUp(value);
+  if (whole) return [whole];
+  const parts = value
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part !== '');
   const entries: T[] = [];
-  for (const part of value.split(',').filter((text) => text.trim() !== '')) {
-    const found = resolve(part);
-    if (!found.resolved) return whole;
-    entries.push(found.entry);
+  for (const part of parts) {
+    const entry = lookUp(part);
+    if (!entry) return;
+    entries.push(entry);
   }
-  return entries.length > 0 ? { resolved: true, entry: entries } : whole;
+  return entries.length > 0 ? entries : undefined;
 }
 
 /** What an agency's or department's code leaves out though its name suggests otherwise. */

@@ -64,7 +64,7 @@ const readAnew = () => new SnapshotFile(directory).readNew(context);
 
 /** A copy on disk that is as it should be, for a test to spoil. */
 const goodCopy = (): Record<string, unknown> => ({
-  version: 1,
+  version: 2,
   as_of: NOW,
   count: 1,
   skipped: 0,
@@ -157,8 +157,8 @@ describe('a copy that is not one', () => {
   });
 
   it.each<[string, Record<string, unknown>, RegExp]>([
-    ['another version', { version: 2 }, /^version: /],
-    ['another version in another form', { version: 2, rows: 'elsewhere' }, /^version: /],
+    ['another version', { version: 1 }, /^version: /],
+    ['another version in another form', { version: 3, rows: 'elsewhere' }, /^version: /],
     ['no version', { version: undefined }, /^version: /],
     ['more rows than it counted', { count: 0 }, /^count: disagrees with the rows/],
     ['fewer rows than it counted', { count: 2 }, /^count: disagrees with the rows/],

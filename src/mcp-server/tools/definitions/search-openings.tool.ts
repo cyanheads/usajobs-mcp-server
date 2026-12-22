@@ -314,6 +314,15 @@ export function buildSearchOpeningsTool({ clampLimits }: Pick<ToolGates, 'clampL
         thrownBy: 'service',
       },
       {
+        reason: 'too_many_values',
+        code: JsonRpcErrorCode.ValidationError,
+        when: 'The values of series or agencies, split at their commas, name more than 60 entries.',
+        recovery:
+          'Name at most 60 series and 60 agencies in one call and make another for the rest, or name a department, which covers all of its agencies.',
+        retryable: false,
+        thrownBy: 'service',
+      },
+      {
         reason: 'invalid_cursor',
         code: JsonRpcErrorCode.ValidationError,
         when: 'The cursor cannot be read, or came from other filters or another sort.',

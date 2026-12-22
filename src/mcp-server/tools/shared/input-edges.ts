@@ -11,6 +11,9 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { toWords } from '../../../services/announcements/word-match.js';
 
+/** The most values of one list. Every state and territory fits, and one call stays short. */
+export const MAX_LIST_VALUES = 60;
+
 /** Other names for choices, as `[name, choice]`. Case, spaces, hyphens, and underscores don't matter. */
 export type ChoiceAliases = readonly (readonly [string, string])[];
 
@@ -29,11 +32,12 @@ export function wordsOrUnset<S extends z.ZodType>(schema: S) {
 }
 
 /**
- * An optional list of text. Blank and null members are dropped, an empty list counts as unset, and a lone
- * value becomes a list of one. That value is not split at commas, which names can contain.
+ * An optional list of text, {@link MAX_LIST_VALUES} at most. Blank and null members are dropped, an empty
+ * list counts as unset, and a lone value becomes a list of one. That value is not split at commas, which
+ * names can contain.
  */
 export function listOrUnset<S extends z.ZodType>(item: S) {
-  return z.preprocess(toList, z.array(item).optional());
+  return z.preprocess(toList, z.array(item).max(MAX_LIST_VALUES).optional());
 }
 
 /** A required choice from a fixed set, by any of its names. */
@@ -59,7 +63,7 @@ export function choiceOrDefault<const T extends string>(
 
 /**
  * An optional list of choices, each kept once. Unlike {@link listOrUnset} it splits text at
- * commas, unless the whole text is a name for one choice.
+ * commas, unless the whole text is a name for one choice. The maximum holds before and after.
  *
  * @param refusals - What to say of values that callers meet elsewhere but can't choose here. The
  * others are refused with the list of choices.
@@ -73,13 +77,13 @@ export function choicesOrUnset<const T extends string>(
   const member = z.enum(choices, { error: ({ input }) => refusals.get(input) });
   const split = (member: unknown) =>
     typeof member === 'string' && find(member) === undefined ? member.split(',') : [member];
-  return z.preprocess((value) => {
-    const list = toList(value);
-    const members = Array.isArray(list) ? toList(list.flatMap(split)) : list;
+  return z.preprocess((value, issues) => {
+    const list = toList(value, issues);
+    const members = Array.isArray(list) ? toList(list.flatMap(split), issues) : list;
     return Array.isArray(members)
       ? [...new Set(members.map((member) => find(member) ?? member))]
       : members;
-  }, z.array(member).optional());
+  }, z.array(member).max(MAX_LIST_VALUES).optional());
 }
 
 function trimmed(value: unknown): unknown {
@@ -94,14 +98,28 @@ function choiceFinder(choices: readonly string[], aliases: ChoiceAliases) {
   return (value: unknown) => (typeof value === 'string' ? byName.get(key(value)) : undefined);
 }
 
-/** Reads a list however it was sent. What is neither text nor a list goes on as it came. */
-function toList(value: unknown): unknown {
+/**
+ * Reads a list however it was sent. What is neither text nor a list goes on as it came. One that is
+ * too long is refused here, before anything looks at its members; the `max()` of a field only
+ * advertises it.
+ */
+function toList(value: unknown, issues: z.RefinementCtx): unknown {
   const isLone = typeof value === 'string' || typeof value === 'number';
   const list = isLone ? fromLoneValue(value) : value;
   if (!Array.isArray(list)) return list ?? undefined;
   const members = list
     .map((member) => trimmed(typeof member === 'number' ? String(member) : member))
     .filter((member) => member !== undefined);
+  if (members.length > MAX_LIST_VALUES) {
+    issues.addIssue({
+      code: 'too_big',
+      origin: 'array',
+      maximum: MAX_LIST_VALUES,
+      input: members,
+      message: `A list takes at most ${MAX_LIST_VALUES} values. Make a separate call for the rest.`,
+    });
+    return z.NEVER;
+  }
   return members.length > 0 ? members : undefined;
 }
 

@@ -21,7 +21,9 @@ it('are advertised as text or lists of text, each with a limit and a description
   const description = expect.stringMatching(/^[A-Z].{20,}\.$/);
   expect(properties).toEqual({
     ...Object.fromEntries([...TEXTS, ...GRADES].map((name) => [name, { ...text, description }])),
-    ...Object.fromEntries(LISTS.map((name) => [name, { type: 'array', items: text, description }])),
+    ...Object.fromEntries(
+      LISTS.map((name) => [name, { type: 'array', items: text, maxItems: 60, description }]),
+    ),
   });
   expect(required).toBeUndefined();
 });
@@ -51,10 +53,13 @@ describe.each(GRADES)('%s', (name) => {
 });
 
 describe.each(LISTS)('%s', (name) => {
-  it('takes members of 200 characters and no more, however many there are', () => {
-    const members = Array.from({ length: 300 }, () => LONGEST);
+  it('takes 60 members of 200 characters, and no more of either', () => {
+    const members = Array.from({ length: 60 }, () => LONGEST);
     expect(filters.parse({ [name]: members })).toEqual({ [name]: members });
     expect(filters.parse({ [name]: JSON.stringify(members) })).toEqual({ [name]: members });
+    expect(filters.safeParse({ [name]: [...members, 'x'] }).error?.issues).toMatchObject([
+      { path: [name], code: 'too_big', maximum: 60 },
+    ]);
     expect(filters.safeParse({ [name]: ['x', `${LONGEST}x`] }).error?.issues).toMatchObject([
       { path: [name, 1], code: 'too_big', maximum: 200 },
     ]);

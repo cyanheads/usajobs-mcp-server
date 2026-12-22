@@ -8,7 +8,7 @@ import type { Announcement } from '../announcements/announcement.js';
 import { describeRelaxations, type Relaxation } from '../announcements/filter-rows.js';
 import type { FilterQuery } from '../announcements/filters.js';
 import { countryKey } from '../announcements/place-filter.js';
-import { resolveState } from '../reference/resolve.js';
+import { stateNamed } from '../reference/resolve.js';
 import type { OpeningsAtHand } from './openings-source.js';
 
 /** For a cursor with no rows after it. */
@@ -128,9 +128,7 @@ function describeUnknownCountry(
   isScoped: boolean,
 ): string {
   // Puerto Rico is filed as a state, and Georgia is a state and a country.
-  const hint = resolveState(country).resolved
-    ? ' If you mean the US state or territory, use states.'
-    : '';
+  const hint = stateNamed(country) ? ' If you mean the US state or territory, use states.' : '';
   return isScoped
     ? `No opening in this scope lists that country.${hint}`
     : `No opening lists that country. Countries with openings now: ${countries.slice(0, MAX_COUNTRIES).join(', ')}.${hint}`;

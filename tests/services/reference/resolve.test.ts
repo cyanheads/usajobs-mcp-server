@@ -5,8 +5,8 @@
  * @module tests/services/reference/resolve.test
  */
 
-import { describe, expect, it } from 'vitest';
-import type { CodeEntry, CodeList } from '@/services/reference/code-lists.js';
+import { describe, expect, it, vi } from 'vitest';
+import { buildCodeList, type CodeEntry, type CodeList } from '@/services/reference/code-lists.js';
 import {
   type CodeMiss,
   describeMiss,
@@ -23,15 +23,11 @@ type Row = [code: string, label: string, more?: Partial<CodeEntry>];
 
 /** A list as `CodeLists` would hold it. */
 function listOf(...rows: Row[]): CodeList {
-  const entries = rows
-    .map(([code, label, more]) => ({ code, label, active: true, ...more }))
-    .sort((a, b) => (a.code < b.code ? -1 : 1));
-  return {
-    byCode: new Map(entries.map((entry) => [entry.code, entry])),
-    entries,
-    loadedAt: '2026-12-22T17:00:00.000Z',
-  };
+  return listFrom(rows.map(([code, label, more]) => ({ code, label, active: true, ...more })));
 }
+
+const listFrom = (entries: readonly CodeEntry[]) =>
+  buildCodeList(entries, '2026-12-22T17:00:00.000Z');
 
 const RETIRED = { active: false };
 
@@ -199,6 +195,41 @@ describe('an agency', () => {
   });
 });
 
+describe('a name', () => {
+  /** The same list, and how often the names in it have been read since it was made. */
+  function counted(...rows: Row[]) {
+    let reads = 0;
+    const entries = rows.map(([code, label, more]) => ({
+      code,
+      active: true,
+      ...more,
+      get label() {
+        reads++;
+        return label;
+      },
+    }));
+    const list = listFrom(entries);
+    reads = 0;
+    return { list, reads: () => reads };
+  }
+  const crowd = Array.from({ length: 50 }, (_, index): Row => [`K${10 + index}`, `Shop ${index}`]);
+
+  it.each<[string, string, (input: string, list: CodeList) => Resolution<CodeEntry>]>([
+    ['an acronym', 'KITEX', resolveAgency],
+    ['a name', 'Kite Museum', resolveAgency],
+    ['a shortened name', 'the Dept. of Lanterns', resolveAgency],
+    ['a name', 'Kite Museum', resolveSeries],
+  ])('is found without going through the others, by %s: %s', (_, input, resolver) => {
+    const { list, reads } = counted(
+      ...crowd,
+      ['ZZ01', 'Kite Museum', { acronym: 'KITEX' }],
+      ['ZZ02', 'Department of Lanterns'],
+    );
+    expect(codeOf(resolver(input, list))).toMatch(/^ZZ/);
+    expect(reads()).toBe(0);
+  });
+});
+
 describe('what is offered for a miss', () => {
   it('has every word, the shortest name first', () => {
     const list = listOf(
@@ -222,6 +253,24 @@ describe('what is offered for a miss', () => {
     expect(offered(resolveAgency('the lantern and kite of doom', list))).toEqual(['AA03']);
     expect(offered(resolveAgency('the museum in doom', list))).toEqual(['AA04']);
     expect(offered(resolveAgency('of the doom', list))).toEqual([]);
+  });
+
+  it('has each word compared once, and counts it as often as it comes', () => {
+    const list = listOf(['AA01', 'Kite Museum'], ['AA02', 'Lantern and Bell Museum']);
+    // One word three times outweighs two different ones.
+    expect(offered(resolveAgency('kite kite kite lantern bell', list))).toEqual(['AA01']);
+    expect(offered(resolveAgency('kite lantern bell', list))).toEqual(['AA02']);
+
+    const startsWith = vi.spyOn(String.prototype, 'startsWith');
+    const compared = (input: string) => {
+      startsWith.mockClear();
+      resolveAgency(input, list);
+      return startsWith.mock.calls.length;
+    };
+    const once = compared('kite zebra');
+    expect(once).toBeGreaterThan(0);
+    expect(compared('kite zebra '.repeat(20))).toBe(once);
+    startsWith.mockRestore();
   });
 
   it('has an acronym among the words', () => {

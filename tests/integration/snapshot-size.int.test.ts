@@ -26,7 +26,7 @@ afterEach(() => rm(directory, { recursive: true, force: true }));
 /** An empty but good copy, with blanks after it up to this many bytes. In JSON they mean nothing. */
 function copyOf(bytes: number): Uint8Array {
   const json = JSON.stringify({
-    version: 1,
+    version: 2,
     as_of: '2026-12-22T09:00:00.000Z',
     count: 0,
     skipped: 0,

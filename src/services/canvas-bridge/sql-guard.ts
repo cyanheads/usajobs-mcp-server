@@ -5,65 +5,190 @@
  * @module services/canvas-bridge/sql-guard
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import type { CanvasInstance } from '@cyanheads/mcp-ts-core/canvas';
+import type { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { invalidSql, nameNotAllowed, sqlNotAllowed } from './sql-errors.js';
+import { quoteText } from './sql-text.js';
+
+interface Refusal {
+  /** A whole sentence about what works in its place. */
+  readonly instead?: string;
+  /** The one place where it is refused. Unset, it is refused everywhere. */
+  readonly only?: 'in FROM' | 'outside FROM';
+  readonly why: string;
+}
 
 /**
- * One argument sets the size of what these build; for `format` and `printf` it is in the format
- * text. A short query could ask for any amount of memory, and every other query would wait.
+ * An argument sets the size of what these build, or how a text in it is nested, and not how much
+ * data goes in. For `format` and `printf` it is in the format text. The staged rows don't bound
+ * it, and the engine doesn't count it against its memory limit.
  */
 const UNBOUNDED = 'because nothing limits the size of what it builds';
 
-const REFUSALS: ReadonlyMap<unknown, string> = new Map([
-  ['array_resize', UNBOUNDED],
-  ['bitstring', UNBOUNDED],
-  ['equi_width_bins', UNBOUNDED],
-  ['generate_series', UNBOUNDED],
-  ['list_resize', UNBOUNDED],
-  ['lpad', UNBOUNDED],
-  ['range', UNBOUNDED],
-  ['repeat', UNBOUNDED],
-  ['rpad', UNBOUNDED],
-  ['format', UNBOUNDED],
-  ['printf', UNBOUNDED],
-  ['json_serialize_plan', 'because it returns how a query would run, not data'],
+const LONG_TEXTS: Refusal = {
+  why: 'because its cost grows with the square of the length of its texts',
+  instead: 'jaro_winkler_similarity(…) compares two texts as well.',
+};
+const IDLE: Refusal = {
+  why: 'because it only waits, and other queries wait for their turn meanwhile',
+};
+/** In FROM these give rows a batch at a time, which the deadline and the row limit do stop. */
+const rowSource = (name: string): Refusal => ({
+  why: UNBOUNDED,
+  only: 'outside FROM',
+  instead: `It works in FROM: SELECT … FROM ${name}(…).`,
+});
+/** In FROM these are macros of the engine, which call functions that are refused here. */
+const HISTOGRAM_TABLE: Refusal = {
+  why: UNBOUNDED,
+  only: 'in FROM',
+  instead: 'histogram(…) works in the SELECT list, where it counts each value.',
+};
+
+const REFUSALS: ReadonlyMap<unknown, Refusal> = new Map<string, Refusal>([
+  [
+    'approx_top_k',
+    {
+      why: UNBOUNDED,
+      instead: 'Count with GROUP BY, and take the first with ORDER BY and LIMIT.',
+    },
+  ],
+  ['array_resize', { why: UNBOUNDED }],
+  ['bitstring', { why: UNBOUNDED }],
+  ['bitstring_agg', { why: UNBOUNDED }],
+  ['combine_aggr', { why: UNBOUNDED }],
+  ['equi_width_bins', { why: UNBOUNDED }],
+  ['format', { why: UNBOUNDED }],
+  ['generate_series', rowSource('generate_series')],
+  ['histogram', HISTOGRAM_TABLE],
+  ['histogram_values', HISTOGRAM_TABLE],
+  ['json_pretty', { why: UNBOUNDED }],
+  ['list_resize', { why: UNBOUNDED }],
+  ['lpad', { why: UNBOUNDED }],
+  ['printf', { why: UNBOUNDED }],
+  ['range', rowSource('range')],
+  ['repeat', { why: UNBOUNDED }],
+  ['rpad', { why: UNBOUNDED }],
+  ['variant_bytes_to_variant', { why: UNBOUNDED }],
+
+  ['damerau_levenshtein', LONG_TEXTS],
+  ['editdist3', LONG_TEXTS],
+  ['levenshtein', LONG_TEXTS],
+
+  ['pg_sleep', IDLE],
+  ['sleep_ms', IDLE],
+
+  ['json_serialize_plan', { why: 'because it returns how a query would run, not data' }],
   // The statement in its argument is only text here, so the functions above could hide in it.
-  ['query', 'because it runs SQL from a string'],
+  ['query', { why: 'because it runs SQL from a string' }],
+  ['to_aggregate_state', { why: 'because it takes the name of a function from a string' }],
 ]);
 
-/** In FROM these give rows a batch at a time, which the deadline and the row limit do stop. */
-const ROW_SOURCES: ReadonlySet<unknown> = new Set(['generate_series', 'range']);
+/** These take the name of an aggregate as a text. */
+const AGGREGATE_CALLERS: ReadonlySet<unknown> = new Set([
+  'aggregate',
+  'array_aggr',
+  'array_aggregate',
+  'list_aggr',
+  'list_aggregate',
+]);
+
+/** Each grouping has a table of its own in the engine, and CUBE makes two to the power of its columns. */
+const MAX_GROUPINGS = 64;
+
+/** The type of a node that changes data. A SELECT can have one in its WITH. */
+const WRITE = /^([A-Z]+)_QUERY_NODE$/;
 
 /** Setting this on an object does nothing, so a row or a struct would come back without it. */
 const LOST_NAME = '__proto__';
 
+/** What `json_serialize_sql` returns. There are no statements when it isn't all SELECT. */
+const treeSchema = z.object({ statements: z.array(z.unknown()).default([]) });
+
+const callSchema = z.object({
+  arguments: z.array(
+    z.object({
+      expression: z.object({
+        class: z.string(),
+        literal: z.object({ kind: z.string(), text: z.string() }).optional(),
+      }),
+    }),
+  ),
+  /** The function's name comes last. */
+  qualified_name: z.object({ path: z.array(z.string()) }),
+});
+
 /**
- * Checks a caller's SQL before it runs. Anything the engine can't parse as a SELECT passes,
- * because the canvas's gate refuses that itself and says why.
+ * Checks a caller's SQL before it runs.
  *
+ * @returns Whether it is one SELECT. The canvas's gate refuses anything else, and says why.
  * @throws {McpError} `sql_not_allowed`, naming the function, or `invalid_sql`.
  */
-export async function assertAllowed(
+export async function checkStatement(
   canvas: CanvasInstance,
   sql: string,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<boolean> {
   // The engine would read no further, and report an error about SQL the caller didn't send.
   if (sql.includes('\0')) throw invalidSql('The SQL has a NUL character in it.');
 
-  const literal = `'${sql.replaceAll("'", "''")}'`;
-  const { rows } = await canvas.query(`SELECT json_serialize_sql(${literal})::VARCHAR AS tree`, {
-    signal,
-  });
-  for (const { inFrom, node } of nodesOf(JSON.parse(String(rows[0]?.tree)))) {
+  const { rows } = await canvas.query(
+    `SELECT json_serialize_sql(${quoteText(sql)})::VARCHAR AS tree`,
+    { signal },
+  );
+  const { statements } = treeSchema.parse(JSON.parse(String(rows[0]?.tree)));
+  let groupings = 0;
+  for (const { inFrom, node } of nodesOf(statements)) {
     if (Object.entries(node).some(isLostName)) throw nameNotAllowed(LOST_NAME);
 
-    const { function_name: name } = node;
-    const reason = REFUSALS.get(name);
-    if (reason === undefined || (inFrom && ROW_SOURCES.has(name))) continue;
-    const advice = ROW_SOURCES.has(name) ? ` It works in FROM: SELECT … FROM ${name}(…).` : '';
-    throw sqlNotAllowed(`${name}() is refused here, ${reason}.${advice}`);
+    const write = WRITE.exec(String(node.type))?.[1];
+    if (write) throw sqlNotAllowed(`${write} is refused here, because a query may only read.`);
+
+    checkCall(node.function_name, inFrom);
+    if (AGGREGATE_CALLERS.has(node.function_name)) checkNamedAggregate(node);
+
+    if (Array.isArray(node.group_sets)) groupings += node.group_sets.length;
+    if (groupings > MAX_GROUPINGS) {
+      throw sqlNotAllowed(
+        `A query may group in ${MAX_GROUPINGS} ways, and this one has more. Name the ones you need with GROUPING SETS.`,
+      );
+    }
   }
+  return statements.length === 1;
+}
+
+function checkCall(name: unknown, inFrom: boolean): void {
+  const refusal = REFUSALS.get(name);
+  if (!refusal || refusal.only === (inFrom ? 'outside FROM' : 'in FROM')) return;
+  const { instead, why } = refusal;
+  throw sqlNotAllowed(
+    `${name}() is refused here, ${why}.${instead === undefined ? '' : ` ${instead}`}`,
+  );
+}
+
+/**
+ * Checks the aggregate that a call names in a text. The engine takes any constant expression for
+ * the name, so what isn't a plain text is refused.
+ */
+function checkNamedAggregate(node: unknown): void {
+  const { arguments: args, qualified_name } = callSchema.parse(node);
+  // What is before a dot can be a schema or the list itself, and the name comes second or first.
+  const isDotted = qualified_name.path.length > 1;
+  for (const { expression } of args.slice(isDotted ? 0 : 1, 2)) {
+    if (expression.literal?.kind === 'STRING') {
+      checkCall(expression.literal.text.toLowerCase(), false);
+    } else if (!isDotted || !['COLUMN_REF', 'CONSTANT'].includes(expression.class)) {
+      throw notPlainName(qualified_name.path.at(-1) ?? '');
+    }
+  }
+}
+
+function notPlainName(caller: string): McpError {
+  const name = caller.toLowerCase();
+  return sqlNotAllowed(
+    `${name}() is refused here unless the name of its aggregate is a plain text, as in ${name}(x, 'sum').`,
+  );
 }
 
 /** Whether an entry of a node is that name. The text of a constant can be anything. */

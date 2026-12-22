@@ -50,6 +50,10 @@ const probe = tool('usajobs_probe', {
 
 type Field = keyof typeof probe.input.shape;
 
+/** So many values, no two the same. */
+const values = (count: number) => Array.from({ length: count }, (_, index) => `value ${index}`);
+const TOO_MANY = 'A list takes at most 60 values. Make a separate call for the rest.';
+
 const call = (field: Field, value: unknown) =>
   runToolContract(probe, { needed: 'grades', [field]: value } as never);
 
@@ -199,6 +203,24 @@ describe('listOrUnset', () => {
   ])('refuses %j, at %s', async (sent, at) => {
     expect(await refused('list', sent)).toMatchObject({ at, code: 'invalid_type' });
   });
+
+  it('takes 60 values, not counting blanks', async () => {
+    expect(await read('list', values(60))).toEqual(values(60));
+    expect(await read('list', [...values(60), '', ' ', null])).toEqual(values(60));
+    expect(await read('list', JSON.stringify(values(60)))).toEqual(values(60));
+  });
+
+  it.each<[string, unknown]>([
+    ['different ones', values(61)],
+    ['one over and over', Array(61).fill('tide')],
+    ['a list in JSON', JSON.stringify(values(61))],
+    // Only the length counts, so there is one thing to put right.
+    ['some of them wrong', [...values(500), {}, true, 'x'.repeat(13)]],
+  ])('refuses more than 60, with the maximum: %s', async (_, sent) => {
+    const { data } = errorIn(await call('list', sent));
+    expect(data.issues).toMatchObject([{ path: ['list'], code: 'too_big', message: TOO_MANY }]);
+    expect((await refused('list', sent)).message).toContain(TOO_MANY);
+  });
 });
 
 describe('choice', () => {
@@ -302,6 +324,23 @@ describe('choicesOrUnset', () => {
   it.each([true, { vet: true }])('refuses %j whole', async (sent) => {
     expect(await refused('paths', sent)).toMatchObject({ at: 'paths', code: 'invalid_type' });
   });
+
+  it('takes 60 values, as a list or between commas, not counting blanks', async () => {
+    const sixty = Array(60).fill('Veterans');
+    expect(await read('paths', sixty)).toEqual(['vet']);
+    expect(await read('paths', `${sixty.join(', ')}, ,`)).toEqual(['vet']);
+    expect(await read('paths', [...sixty, '', null])).toEqual(['vet']);
+  });
+
+  it.each<[string, unknown]>([
+    ['in a list', Array(61).fill('Veterans')],
+    ['between commas', Array(61).fill('vet').join(',')],
+    ['between the commas of several', Array(31).fill('vet, land')],
+    ['with a stranger among them', [...Array(80).fill('vet'), 'astronauts']],
+  ])('refuses more than 60, with the maximum: %s', async (_, sent) => {
+    const { data } = errorIn(await call('paths', sent));
+    expect(data.issues).toMatchObject([{ path: ['paths'], code: 'too_big', message: TOO_MANY }]);
+  });
 });
 
 it('are advertised as the plain fields they come down to', () => {
@@ -310,7 +349,12 @@ it('are advertised as the plain fields they come down to', () => {
     text: { type: 'string', maxLength: 12, description: 'Text.' },
     day: { type: 'string', format: 'date', pattern: expect.any(String), description: 'A day.' },
     words: { type: 'string', maxLength: 12, description: 'Words.' },
-    list: { type: 'array', items: { type: 'string', maxLength: 12 }, description: 'A list.' },
+    list: {
+      type: 'array',
+      items: { type: 'string', maxLength: 12 },
+      maxItems: 60,
+      description: 'A list.',
+    },
     needed: { type: 'string', enum: ['pay_plans', 'grades'], description: 'A choice.' },
     sort: {
       type: 'string',
@@ -321,6 +365,7 @@ it('are advertised as the plain fields they come down to', () => {
     paths: {
       type: 'array',
       items: { type: 'string', enum: ['vet', 'fed-transition', 'land'] },
+      maxItems: 60,
       description: 'Choices.',
     },
   });

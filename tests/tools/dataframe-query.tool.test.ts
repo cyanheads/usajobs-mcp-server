@@ -350,6 +350,34 @@ describe('over one dataset', () => {
       });
     });
 
+    it.each([
+      [
+        'is larger than 10 MB',
+        "SELECT string_agg('tide clerk', '') AS v FROM range(1100000)",
+        'A result may hold 10 MB, and this one is larger.',
+        'Select fewer columns, lower limit, or shorten long text, as in left(title, 200).',
+      ],
+      [
+        'has more than 1,000 columns',
+        `SELECT ${Array.from({ length: 1001 }, (_, n) => n).join()}`,
+        'A result may have 1,000 columns, and this one has more.',
+        'Name the columns you need.',
+      ],
+    ])(
+      'is query_too_heavy when the result %s, with a way to make it fit',
+      async (_, sql, message, hint) => {
+        const result = await call({ sql });
+
+        expect(sqlErrorIn(result)).toMatchObject({
+          code: JsonRpcErrorCode.ValidationError,
+          message: `${message} ${hint}`,
+          data: { reason: 'query_too_heavy', retryable: false, recovery: { hint } },
+        });
+        // The message has the advice in it already.
+        expect(plainText(result).split(hint)).toHaveLength(2);
+      },
+    );
+
     it('names what is wrong, and gives no advice but its own', async () => {
       const { data, message } = await failed({ sql: 'SELECT tide_height FROM range(1)' });
 

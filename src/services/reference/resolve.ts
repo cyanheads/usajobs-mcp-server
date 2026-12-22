@@ -2,11 +2,16 @@
  * @fileoverview Turns what a caller typed (a code, an acronym, or a name) into the one entry it
  * names. Input that names none, or several, comes back with codes to choose from. Nothing is
  * guessed: a near match is offered, never taken.
+ *
+ * For each kind of code, `…Named()` only looks the input up, and `resolve…()` goes on to look for
+ * something to offer, which reads the whole list.
  * @module services/reference/resolve
  */
 
+import { rank } from '../announcements/rank.js';
 import { matchesEveryWord, toWords } from '../announcements/word-match.js';
 import { type CodeEntry, type CodeList, findAgency } from './code-lists.js';
+import { type Names, withoutPrefix } from './name-index.js';
 import { US_STATES, type UsState } from './us-states.js';
 
 const MAX_CANDIDATES = 10;
@@ -53,31 +58,48 @@ export type Resolution<T> = { resolved: true; entry: T } | CodeMiss;
  */
 export type SeriesFromTitles = (words: readonly string[]) => readonly string[];
 
+/** Whether a code is a group of agencies that the caller can't use. */
+type IsRefused = (code: string) => boolean;
+
 /**
- * Finds an agency or department by code, acronym, or name. Where a department shares its
- * acronym with its own offices, the department is meant.
+ * The agency or department with this code, acronym, or name, unless it is refused. Where a
+ * department shares its acronym with its own offices, the department is meant.
+ */
+export function agencyNamed(
+  input: string,
+  agencies: CodeList,
+  isRefused: IsRefused = () => false,
+): CodeEntry | undefined {
+  const entry = findHead(agenciesNamed(input, agencies));
+  return entry && !isRefused(entry.code) ? entry : undefined;
+}
+
+/** Every agency that the input is a code, acronym, or name of. */
+function agenciesNamed(input: string, agencies: CodeList): readonly CodeEntry[] {
+  const words = toWords(input);
+  const coded =
+    findAgency(agencies, input.trim().toUpperCase()) ?? findByCodeAndName(words, agencies);
+  if (coded) return [coded];
+  const name = words.join(' ');
+  return findHolders(
+    agencies,
+    ({ acronyms, names, shortNames }) =>
+      acronyms.get(name) ?? names.get(name) ?? shortNames.get(withoutPrefix(name)),
+  );
+}
+
+/**
+ * Finds an agency or department as {@link agencyNamed} does.
  *
- * @param isRefused - Whether a code is a group of agencies that the caller can't use. Its members
- * are offered in its place, whether the input names it or only comes close, and after everything
- * else, since there can be many.
+ * @param isRefused - The members of a group it refuses are offered in the group's place, whether
+ * the input names it or only comes close, and after everything else, since there can be many.
  */
 export function resolveAgency(
   input: string,
   agencies: CodeList,
-  isRefused: (code: string) => boolean = () => false,
+  isRefused: IsRefused = () => false,
 ): Resolution<CodeEntry> {
-  const words = toWords(input);
-  const name = words.join(' ');
-  const shortName = withoutPrefix(name);
-  const coded =
-    findAgency(agencies, input.trim().toUpperCase()) ?? findByCodeAndName(words, agencies);
-  const holders = coded
-    ? [coded]
-    : findHolders(agencies.entries, [
-        ({ acronym }) => acronym?.toLowerCase() === name,
-        ({ label }) => toWords(label).join(' ') === name,
-        ({ label }) => withoutPrefix(toWords(label).join(' ')) === shortName,
-      ]);
+  const holders = agenciesNamed(input, agencies);
   const entry = findHead(holders);
   if (entry && !isRefused(entry.code)) return { resolved: true, entry };
 
@@ -89,7 +111,7 @@ export function resolveAgency(
   // The members of one group need no word on what they belong to.
   if (entry) return toMiss('agency', input, usable([entry]), { ambiguous: true });
   const ambiguous = holders.length > 0;
-  const found = usable(ambiguous ? holders : findClosest(words, agencies.entries));
+  const found = usable(ambiguous ? holders : findClosest(toWords(input), agencies.entries));
   return toMiss('agency', input, found, { ambiguous, parents: agencies });
 }
 
@@ -97,22 +119,28 @@ function membersOf({ code }: CodeEntry, { entries }: CodeList): CodeEntry[] {
   return entries.filter(({ active, parent }) => active && parent === code);
 }
 
-/** Finds an occupational series by number, with or without its leading zeros, or by exact name. */
+/** The occupational series with this number, with or without its leading zeros, or exact name. */
+export function seriesNamed(input: string, series: CodeList): CodeEntry | undefined {
+  return findHead(allSeriesNamed(input, series));
+}
+
+function allSeriesNamed(input: string, series: CodeList): readonly CodeEntry[] {
+  const words = toWords(input);
+  const number = input.trim();
+  const coded = /^\d{1,4}$/.test(number)
+    ? series.byCode.get(number.padStart(4, '0'))
+    : findByCodeAndName(words, series);
+  return coded ? [coded] : findHolders(series, ({ names }) => names.get(words.join(' ')));
+}
+
+/** Finds an occupational series as {@link seriesNamed} does. */
 export function resolveSeries(
   input: string,
   series: CodeList,
   fromTitles?: SeriesFromTitles,
 ): Resolution<CodeEntry> {
-  const words = toWords(input);
-  const number = input.trim();
-  const entry = /^\d{1,4}$/.test(number)
-    ? series.byCode.get(number.padStart(4, '0'))
-    : findByCodeAndName(words, series);
-  if (entry) return { resolved: true, entry };
-
-  const name = words.join(' ');
-  const holders = findHolders(series.entries, [({ label }) => toWords(label).join(' ') === name]);
-  return settle('series', input, holders, () => {
+  return settle('series', input, allSeriesNamed(input, series), () => {
+    const words = toWords(input);
     const titled = (fromTitles?.(words) ?? []).flatMap((code) => {
       const used = series.byCode.get(code);
       return used?.active ? [used] : [];
@@ -123,13 +151,18 @@ export function resolveSeries(
   });
 }
 
-/** Finds a pay plan by its two-character code. Names are only searched: several plans share one. */
+/** The pay plan with this two-character code. A name isn't enough: several plans share one. */
+export function payPlanNamed(input: string, payPlans: CodeList): CodeEntry | undefined {
+  return (
+    payPlans.byCode.get(input.trim().toUpperCase()) ?? findByCodeAndName(toWords(input), payPlans)
+  );
+}
+
+/** Finds a pay plan as {@link payPlanNamed} does. */
 export function resolvePayPlan(input: string, payPlans: CodeList): Resolution<CodeEntry> {
-  const words = toWords(input);
-  const entry =
-    payPlans.byCode.get(input.trim().toUpperCase()) ?? findByCodeAndName(words, payPlans);
+  const entry = payPlanNamed(input, payPlans);
   if (entry) return { resolved: true, entry };
-  return settle('pay plan', input, [], () => findClosest(words, payPlans.entries));
+  return settle('pay plan', input, [], () => findClosest(toWords(input), payPlans.entries));
 }
 
 const STATE_BY_SPELLING = new Map(
@@ -140,12 +173,17 @@ const STATE_BY_SPELLING = new Map(
   ),
 );
 
-/** Finds a state, DC, or a territory by postal code or name. */
+/** The state, DC, or territory with this postal code or name. */
+export function stateNamed(input: string): UsState | undefined {
+  return STATE_BY_SPELLING.get(toWords(input).join(' '));
+}
+
+/** Finds a state as {@link stateNamed} does. */
 export function resolveState(input: string): Resolution<UsState> {
-  const words = toWords(input);
-  const state = STATE_BY_SPELLING.get(words.join(' '));
+  const state = stateNamed(input);
   if (state) return { resolved: true, entry: state };
   return settle('state', input, [], () => {
+    const words = toWords(input);
     const related = findClosest(words, US_STATES);
     const initial = words[0]?.charAt(0);
     return related.length > 0 || initial === undefined
@@ -160,8 +198,9 @@ export function findByWords<T extends Searchable>(
   entries: readonly T[],
 ): T[] {
   if (query.length === 0) return [];
+  const wanted = [...new Set(query)];
   return entries.filter(
-    (entry) => entry.active !== false && matchesEveryWord(query, searchableWords(entry)),
+    (entry) => entry.active !== false && matchesEveryWord(wanted, searchableWords(entry)),
   );
 }
 
@@ -188,14 +227,6 @@ function searchableWords({ acronym, label }: Searchable): string[] {
   return toWords(acronym ? `${label} ${acronym}` : label);
 }
 
-/** Drops what people add to an agency's name or leave off it: "the", "US", "Department of". */
-function withoutPrefix(name: string): string {
-  return name.replace(
-    /^(?:the )?(?:(?:us|united states) )?(?:(?:department|dept) of (?:the )?)?/,
-    '',
-  );
-}
-
 /** Reads a code with its name behind it, `0343 Management and Program Analysis`, as printed here. */
 function findByCodeAndName(
   [code, ...name]: readonly string[],
@@ -206,22 +237,15 @@ function findByCodeAndName(
 }
 
 /**
- * The entries that pass the first test any entry passes. Active ones go through every test
- * before a retired one is considered, since a retired code often has the name of the code that
- * replaced it.
+ * The entries that go by a name, looked up among the active ones first, in every form it can
+ * take. Only then is a retired one considered, since a retired code often has the name of the code
+ * that replaced it.
  */
 function findHolders(
-  entries: readonly CodeEntry[],
-  tests: readonly ((entry: CodeEntry) => boolean)[],
-): CodeEntry[] {
-  for (const active of [true, false]) {
-    const pool = entries.filter((entry) => entry.active === active);
-    for (const test of tests) {
-      const holders = pool.filter(test);
-      if (holders.length > 0) return holders;
-    }
-  }
-  return [];
+  { names: { active, retired } }: CodeList,
+  lookUp: (names: Names) => readonly CodeEntry[] | undefined,
+): readonly CodeEntry[] {
+  return lookUp(active) ?? lookUp(retired) ?? [];
 }
 
 /**
@@ -234,13 +258,17 @@ function findClosest<T extends Searchable>(words: readonly string[], entries: re
 
   const code = words[0]?.toUpperCase();
   const coded = entries.filter((entry) => entry.code === code && entry.active !== false);
-  const telling = words.filter((word) => !FILLER_WORDS.has(word));
+  // Each with its count, because a word that the input repeats weighs more.
+  const telling = rank(words.filter((word) => !FILLER_WORDS.has(word)));
   let most = 1;
   let closest: T[] = [];
   for (const entry of entries) {
     if (entry.active === false) continue;
     const text = searchableWords(entry);
-    const shared = telling.filter((word) => matchesEveryWord([word], text)).length;
+    const shared = telling.reduce(
+      (sum, [word, uses]) => (matchesEveryWord([word], text) ? sum + uses : sum),
+      0,
+    );
     if (shared > most) {
       most = shared;
       closest = [];

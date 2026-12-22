@@ -68,6 +68,11 @@ export function sqlErrorIn(result: ToolResult): ToolError {
   return errorIn({ ...result, content });
 }
 
+/** Whether SQL that the canvas was sent runs a caller's query, and not only reads or describes it. */
+export function runs(sent: string, sql: string): boolean {
+  return sent.includes(`query('${sql.replaceAll("'", "''")}')`);
+}
+
 /** What a history search hands over, with these records as its matches. */
 export function historyResult(
   records: readonly Partial<AnnouncementRecord>[],

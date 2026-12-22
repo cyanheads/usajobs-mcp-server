@@ -13,6 +13,7 @@ import { isOutOfTime, upstreamUnavailable } from '../usajobs/upstream-errors.js'
 import type { UpstreamCodeList, UsajobsClient } from '../usajobs/usajobs-client.js';
 import { AGENCY_ACRONYMS } from './agency-acronyms.js';
 import type { CodeNames } from './code-names.js';
+import { indexNames, type NameIndex } from './name-index.js';
 
 /** The agency list changes a few times a month, the others a few times a year. */
 const FRESH_MS = 24 * 60 * 60_000;
@@ -51,6 +52,19 @@ export interface CodeList {
   readonly entries: readonly CodeEntry[];
   /** ISO 8601, UTC. */
   readonly loadedAt: string;
+  /** Every entry again, by what it goes by. */
+  readonly names: NameIndex;
+}
+
+/** Makes a list of these entries, in whatever order they come. */
+export function buildCodeList(unsorted: readonly CodeEntry[], loadedAt: string): CodeList {
+  const entries = unsorted.toSorted((a, b) => (a.code < b.code ? -1 : 1));
+  return {
+    byCode: new Map(entries.map((entry) => [entry.code, entry])),
+    entries,
+    loadedAt,
+    names: indexNames(entries),
+  };
 }
 
 /**
@@ -224,14 +238,10 @@ class CachedList {
 
 /** @param acronyms - By code, for entries that are listed without one. */
 function toCodeList(rows: readonly RawCode[], acronyms?: ReadonlyMap<string, string>): CodeList {
-  const entries = rows
-    .map((row) => toEntry(row, acronyms))
-    .sort((a, b) => (a.code < b.code ? -1 : 1));
-  return {
-    byCode: new Map(entries.map((entry) => [entry.code, entry])),
-    entries,
-    loadedAt: new Date(Date.now()).toISOString(),
-  };
+  return buildCodeList(
+    rows.map((row) => toEntry(row, acronyms)),
+    new Date(Date.now()).toISOString(),
+  );
 }
 
 function toEntry(

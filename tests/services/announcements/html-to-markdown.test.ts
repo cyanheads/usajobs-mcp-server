@@ -102,6 +102,10 @@ describe('blanks and line ends', () => {
     ['a vertical tab', 0x0b],
     ['a form feed', 0x0c],
     ['an escape', 0x1b],
+    ['an override of the direction', 0x202e],
+    ['the end of one', 0x202c],
+    ['a stretch with a direction of its own', 0x2067],
+    ['the end of one', 0x2069],
   ])('makes a blank of %s, raw or as a reference', (_what, code) => {
     const raw = String.fromCodePoint(code);
     // As in a browser, a reference to U+0085 is the ellipsis of Windows-1252.
@@ -129,6 +133,7 @@ describe('blanks and line ends', () => {
     '&nbsp;',
     '<p>&nbsp;</p><br>',
     '<b> </b>',
+    '<p>&#8238;\u202c</p>',
     '<ul><li></li></ul>',
     '<table></table>',
   ])('is empty when nothing shows: %j', (html) => {

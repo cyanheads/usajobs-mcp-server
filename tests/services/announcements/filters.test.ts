@@ -16,7 +16,7 @@ import {
   toArchiveScope,
   WORK_SCHEDULES,
 } from '@/services/announcements/filters.js';
-import type { CodeEntry, CodeList } from '@/services/reference/code-lists.js';
+import { buildCodeList, type CodeEntry } from '@/services/reference/code-lists.js';
 import type { CodeNames } from '@/services/reference/code-names.js';
 import {
   inSeries,
@@ -210,16 +210,14 @@ describe('what an agency entry covers', () => {
     label,
     ...(parent && { parent }),
   });
-  const listing = (...entries: CodeEntry[]): CodeList => ({
-    byCode: new Map(entries.map((one) => [one.code, one])),
-    entries,
-    loadedAt: '2026-12-22T17:00:00.000Z',
-  });
   const tides = entry('QXTB', 'Bureau of Imaginary Tides', 'QX');
   const headquarters = entry('QX00', 'Invented Affairs Headquarters', 'QX');
   const postal = entry('ZP00', 'Pretend Postal Board');
   const group = entry('OT', 'Assorted Invented Boards');
-  const list = listing(entry('QX'), headquarters, tides, postal, entry('ZP01'), group);
+  const list = buildCodeList(
+    [entry('QX'), headquarters, tides, postal, entry('ZP01'), group],
+    '2026-12-22T17:00:00.000Z',
+  );
 
   it.each([
     ['a department', entry('QX'), { departmentCode: 'QX' }],

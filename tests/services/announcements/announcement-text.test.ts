@@ -38,8 +38,10 @@ const LINE_ENDS = [
   '\u00e2\u0080\u00a8',
   '\u00e2\u0080\u00a9',
 ];
-/** Any control character but `\n`, and the separators that some readers take for a line break. */
-const ODD_CHARACTER = /[^\P{Cc}\n]|[\p{Zl}\p{Zp}]/u;
+/** Characters that change the direction of what comes after them, or end such a stretch. */
+const DIRECTIONS = [...'\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069'];
+/** Those, any control character but `\n`, and the separators that some readers take for a line break. */
+const ODD_CHARACTER = /[^\P{Cc}\n]|[\p{Zl}\p{Zp}\u{202a}-\u{202e}\u{2066}-\u{2069}]/u;
 
 describe('readSection', () => {
   it.each<[TextSection, Fields, string]>([
@@ -212,6 +214,44 @@ describe('readSection', () => {
     expect(section(name, fields)).toBe(markdown);
   });
 
+  it.each<[string, TextSection, (text: string) => Fields, string]>([
+    ['HTML', 'summary', (summary) => ({ summary }), 'a b'],
+    ['a list', 'duties', (majorDutiesList) => ({ majorDutiesList }), '- a b'],
+    ['an address', 'other', (benefitsURL) => ({ benefitsURL }), '**Benefits page**\n\na b'],
+    [
+      'a note',
+      'other',
+      (positionScheduleOverride) => ({ positionScheduleOverride }),
+      '**Work schedule**\n\na b',
+    ],
+  ])(
+    'takes any number of blanks in %s, at its ends and inside',
+    (_what, name, fields, markdown) => {
+      const gap = ' \u00a0\t\u0000'.repeat(250_000);
+      expect(section(name, fields(`a${gap}b`))).toBe(markdown);
+      expect(section(name, fields(`${gap}a b${gap}`))).toBe(markdown);
+    },
+  );
+
+  it.each<[string, TextSection, (text: string) => Fields, string]>([
+    ['HTML', 'summary', (summary) => ({ summary }), 'Open to all'],
+    ['a list', 'duties', (majorDutiesList) => ({ majorDutiesList }), '- Open to all'],
+    [
+      'a note',
+      'other',
+      (appointmentTypeOverride) => ({ appointmentTypeOverride }),
+      '**Appointment type**\n\nOpen to all',
+    ],
+  ])('makes blanks of characters that turn text around in %s', (_what, name, fields, markdown) => {
+    for (const turn of DIRECTIONS) {
+      expect(section(name, fields(`${turn}Open${turn}to all${turn}`))).toBe(markdown);
+      expect(section(name, fields(turn))).toBeUndefined();
+    }
+    // With its bytes misread, and as a reference, which only HTML has.
+    expect(section(name, fields('Open\u00e2\u0080\u00aeto all'))).toBe(markdown);
+    expect(section('summary', { summary: 'Open&#8238;to&#x2067; all' })).toBe('Open to all');
+  });
+
   it('ends every line in \\n alone, whatever the source uses', () => {
     const hostile = LINE_ENDS.map((end, index) => `a${index}${end}b${index}\u0000`).join(' | ');
     const fields = Object.fromEntries(
@@ -252,6 +292,18 @@ describe('readClarification', () => {
     expect(clarification({ hiringPathExplanation: `Only staff.${end}Really.` })).toBe(
       'Only staff.\nReally.',
     );
+  });
+
+  it('takes any number of blanks, at its ends and inside', () => {
+    const gap = ' '.repeat(1_000_000);
+    expect(clarification({ hiringPathExplanation: `${gap}a${gap}b${gap}` })).toBe(`a${gap}b`);
+  });
+
+  it.each(DIRECTIONS)('makes a blank of %j', (turn) => {
+    expect(clarification({ hiringPathExplanation: `Only${turn}staff.\n${turn}Really.` })).toBe(
+      'Only staff.\n Really.',
+    );
+    expect(clarification({ hiringPathExplanation: turn })).toBeUndefined();
   });
 
   it('puts misread characters right, and other control characters away', () => {

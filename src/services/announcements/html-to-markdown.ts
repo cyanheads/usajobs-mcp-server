@@ -9,6 +9,7 @@
  */
 
 import { Parser } from 'htmlparser2';
+import { isBlank, joinBlanks } from './blank-text.js';
 
 /** Emphasis, or a link or image with its address. */
 interface Mark {
@@ -70,10 +71,6 @@ const MAX_DEPTH = 100;
 
 const BLANK_LINE = '\n\n';
 const LINE_BREAK = '  \n';
-
-/** Blanks, control characters, and the separators that some readers take for a line break. */
-const BLANKS = /[\s\p{Cc}]+/gu;
-const VISIBLE = /[^\s\p{Cc}]/u;
 
 const WORD = /[\p{L}\p{M}\p{N}]/u;
 
@@ -213,7 +210,7 @@ class MarkdownWriter {
         return {};
       case 'img': {
         const target = toLinkTarget(src ?? '');
-        const description = alt !== undefined && VISIBLE.test(alt) ? alt.trim() : undefined;
+        const description = alt !== undefined && !isBlank(alt) ? alt.trim() : undefined;
         if (target === undefined) {
           // Pasted into the HTML, for example. What it shows is lost, and the reader has to know.
           const shown =
@@ -257,14 +254,14 @@ class MarkdownWriter {
   /** Adds to the line. What looks the same is one piece, however many elements it was written in. */
   #add(text: string, marks = this.#place.marks): void {
     const last = this.#line.at(-1);
-    const isBlank = !VISIBLE.test(text);
-    if (this.#place.hidden || (isBlank && !last)) return;
+    const showsNothing = isBlank(text);
+    if (this.#place.hidden || (showsNothing && !last)) return;
     // Punctuation alone takes the look of what is before it. Emphasis of its own would show as marks.
     const isBare = !WORD.test(text) && !marks.some((mark) => mark.target);
     const own = isBare ? marks.slice(0, countShared(marks, last?.marks ?? [])) : marks;
     const looksTheSame =
       last?.marks.length === own.length && countShared(own, last.marks) === own.length;
-    if (last && (isBlank || looksTheSame)) last.text += text;
+    if (last && (showsNothing || looksTheSame)) last.text += text;
     else this.#line.push({ marks: own, text });
   }
 
@@ -315,7 +312,7 @@ function toMarkdown(line: readonly Piece[]): string {
   let isAfterBlank = false;
   // The piece at the end closes what is still open.
   for (const piece of [...line, { marks: [], text: '' }]) {
-    const text = piece.text.replace(BLANKS, ' ');
+    const text = joinBlanks(piece.text);
     const target = piece.marks.find((mark) => mark.target)?.target;
     // A link that shows its own address needs it only once.
     const isAddress = target !== undefined && toLinkTarget(text) === target;

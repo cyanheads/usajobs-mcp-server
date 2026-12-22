@@ -4,7 +4,7 @@
  * @module tests/services/announcements/place-filter.test
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Place } from '@/services/announcements/announcement.js';
 import {
   buildPlaceTest,
@@ -126,6 +126,31 @@ describe('city', () => {
 
   it('is found by its words even in a place without a state', () => {
     expect(judge({ city: 'Negotiable' }, NEGOTIABLE)).toBe('pass');
+  });
+
+  it.each<[typed: string, place: Place]>([
+    ['A, B, C, D, E', inUs('A, B, C, D, E', 'Virginia')],
+    ['A, B, C, D, E, Virginia', inUs('A, B, C, D, E', 'Virginia')],
+    ['A, B, C, D, E, VA, USA', inUs('A, B, C, D, E', 'Virginia')],
+    ['A, B, C, D, E, VA, Virginia, USA', inUs('A, B, C, D, E', 'Virginia')],
+    ['A, B, C, D, E, Japan', abroad('A, B, C, D, E', 'Japan')],
+  ])('with any number of commas in its name is found with what is behind it: %s', (city, place) => {
+    expect(judge({ city }, place)).toBe('pass');
+    expect(judge({ city: `${city}, Ohio` }, place)).toBe('fail');
+  });
+
+  it('has no more than what is behind its last three commas read as a state or country', () => {
+    const names = vi.spyOn(Intl.DisplayNames.prototype, 'of');
+    const countRead = (commas: number) => {
+      names.mockClear();
+      buildPlaceTest({ city: `Dayton${', OH'.repeat(commas)}` });
+      return names.mock.calls.length;
+    };
+    const three = countRead(3);
+    expect(three).toBeGreaterThan(0);
+    expect(countRead(4)).toBe(three);
+    expect(countRead(60)).toBe(three);
+    names.mockRestore();
   });
 
   it('has to be in the state and the country asked for beside it', () => {

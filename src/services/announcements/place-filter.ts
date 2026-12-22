@@ -4,7 +4,7 @@
  * @module services/announcements/place-filter
  */
 
-import { resolveState } from '../reference/resolve.js';
+import { stateNamed } from '../reference/resolve.js';
 import { isRemotePlace, type Place } from './announcement.js';
 import { type Outcome, passIf } from './filter-outcome.js';
 import { toWords } from './word-match.js';
@@ -106,19 +106,22 @@ interface Region {
 }
 
 function toRegion(name: string): Region {
-  const state = resolveState(name);
-  return { state: state.resolved ? state.entry.label : undefined, country: countryKey(name) };
+  return { state: stateNamed(name)?.label, country: countryKey(name) };
 }
+
+/** The most that a caller has reason to put behind a city: its state's code, its state, and its country. */
+const MAX_REGIONS = 3;
 
 /**
  * Matches a city by whole words. Some names have commas of their own (`Pentagon, Arlington`), so
- * every comma is tried as the one before the state or country, and so is none.
+ * each of the last three commas is tried as the one before the state or country, and so is none.
  */
 function cityMatcher(city: string) {
   const parts = city.split(',');
-  const readings = parts.map((_, last) => ({
-    words: toPlaceWords(parts.slice(0, last + 1).join(' ')),
-    regions: parts.slice(last + 1).map(toRegion),
+  const behind = parts.slice(1).slice(-MAX_REGIONS).map(toRegion);
+  const readings = [[], ...behind.map((_, first) => behind.slice(first))].map((regions) => ({
+    words: toPlaceWords(parts.slice(0, parts.length - regions.length).join(' ')),
+    regions,
   }));
   const words = toWords(city);
   const code = words.at(-1);

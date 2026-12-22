@@ -89,6 +89,15 @@ export function queryTooHeavy(message: string, cause?: unknown): McpError {
   return validationError(message, { reason: 'query_too_heavy' satisfies SqlReason }, { cause });
 }
 
+/** The result is more than can be read. What makes it fit is not what makes a query faster. */
+export function resultTooLarge(message: string, hint: string, cause?: unknown): McpError {
+  return validationError(
+    `${message} ${hint}`,
+    { reason: 'query_too_heavy' satisfies SqlReason, recovery: { hint } },
+    { cause },
+  );
+}
+
 /** The query never started. `retryAfter` is in seconds. */
 export function sqlBusy(retryAfter: unknown, cause: unknown): McpError {
   return serviceUnavailable(

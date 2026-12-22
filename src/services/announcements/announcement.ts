@@ -12,6 +12,7 @@ import { z } from '@cyanheads/mcp-ts-core';
 import type { CodeNames } from '../reference/code-names.js';
 import { toHiringPathCodes } from '../reference/hiring-paths.js';
 import type { RawAnnouncement } from '../usajobs/raw-schemas.js';
+import { toOneLine } from './blank-text.js';
 import { repairMisread } from './misread-text.js';
 import { toWords } from './word-match.js';
 
@@ -80,7 +81,6 @@ export interface Announcement extends StoredAnnouncement {
 }
 
 const AGENCY_CODE = /^[A-Z0-9]{2,4}$/;
-const LINE_BREAKS = /[\r\n\v\f\u{85}\p{Zl}\p{Zp}]+/gu;
 const UNITED_STATES = 'United States';
 const REMOTE_CITY = 'Anywhere in the U.S. (remote job)';
 const ACCEPTING_STATUS = 'Accepting applications';
@@ -186,9 +186,9 @@ export function topAnnualPay({ salaryMax, salaryPeriod }: StoredAnnouncement): n
   return salaryMax === undefined ? undefined : toAnnualPay(salaryMax, salaryPeriod);
 }
 
-/** One line of text, without blanks at its ends. */
+/** One line of text, without blanks at its ends or anything in it that can't be seen. */
 function tidy(value: string): string {
-  return repairMisread(value).replace(LINE_BREAKS, ' ').trim();
+  return toOneLine(repairMisread(value));
 }
 
 /** Tidied text, or `undefined` when USAJOBS published none. */
@@ -215,9 +215,8 @@ function toFlag(value: string | null | undefined): boolean | undefined {
 function toOpenings(value: string | null | undefined): string | undefined {
   const openings = published(value);
   if (openings === undefined) return;
-  return /^(?:many|few)$/i.test(openings)
-    ? openings.toLowerCase()
-    : openings.replace(/^0+(?=\d+$)/, '');
+  if (/^\d+$/.test(openings)) return openings.replace(/^0+(?=\d)/, '');
+  return /^(?:many|few)$/i.test(openings) ? openings.toLowerCase() : openings;
 }
 
 /** Sorted, because USAJOBS doesn't promise an order. */

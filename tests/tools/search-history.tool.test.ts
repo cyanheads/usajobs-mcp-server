@@ -15,7 +15,11 @@ import {
 } from '@/mcp-server/tools/definitions/search-history.tool.js';
 import { searchOpeningsTool } from '@/mcp-server/tools/definitions/search-openings.tool.js';
 import { inSeries, location, openTo } from '../helpers/announcements.js';
-import { MISSES_WITHOUT_CANDIDATES } from '../helpers/filter-codes.js';
+import {
+  MISSES_WITHOUT_CANDIDATES,
+  TOO_MANY_IN_TWO,
+  TOO_MANY_SERIES,
+} from '../helpers/filter-codes.js';
 import { tablesIn } from '../helpers/markdown-table.js';
 import { HOUR, MINUTE } from '../helpers/openings.js';
 import { AGENCIES, useServices } from '../helpers/services.js';
@@ -839,9 +843,41 @@ describe('errors', () => {
     },
   );
 
+  it('too_many_values: when a list comes to more than it takes', async () => {
+    codeLists.instead = (list) =>
+      list === 'occupationalseries' ? json(codeListBody(TOO_MANY_SERIES)) : undefined;
+    const contract = declared.find((one) => one.reason === 'too_many_values');
+
+    expect(await failed(TOO_MANY_IN_TWO.input)).toMatchObject({
+      code: JsonRpcErrorCode.ValidationError,
+      message: TOO_MANY_IN_TWO.message,
+      data: {
+        reason: 'too_many_values',
+        retryable: false,
+        recovery: { hint: contract?.recovery },
+      },
+    });
+    expect(archive.requests).toEqual([]);
+  });
+
+  it.each(['series', 'agencies', 'states'])(
+    'say how many values fit when %s has more, before anything is read',
+    async (list) => {
+      const { code: kind, message } = await failed({
+        series: ['1360'],
+        [list]: Array(61).fill('AR'),
+      });
+      expect(kind).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(message).toContain(
+        'A list takes at most 60 values. Make a separate call for the rest.',
+      );
+      expect(codeLists.requests).toEqual([]);
+    },
+  );
+
   it('are all raised, here or by a slow or failing USAJOBS', () => {
     const elsewhere = ['history_incomplete', 'upstream_unavailable'];
-    const raised = new Set([...cases.map(([reason]) => reason), ...elsewhere]);
+    const raised = new Set([...cases.map(([reason]) => reason), 'too_many_values', ...elsewhere]);
     expect([...raised].sort()).toEqual(declared.map(({ reason }) => reason).sort());
   });
 

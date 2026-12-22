@@ -375,6 +375,14 @@ export function buildSearchHistoryTool({
         thrownBy: 'service',
       },
       {
+        reason: 'too_many_values',
+        code: JsonRpcErrorCode.ValidationError,
+        when: 'The values of series or agencies, split at their commas, name more than 60 entries.',
+        recovery: 'Split the request into calls of at most five series-agency combinations each.',
+        retryable: false,
+        thrownBy: 'service',
+      },
+      {
         reason: 'invalid_cursor',
         code: JsonRpcErrorCode.ValidationError,
         when: 'The cursor cannot be read, or came from other filters.',

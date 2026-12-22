@@ -20,13 +20,7 @@ import {
 } from './code-lists.js';
 import { GS_GRADE_RANGES, GS_GRADES_CHECKED_ON, type GsGradeRange } from './gs-grades.js';
 import { CUSTOM_PATH, HIRING_PATHS, HIRING_PATHS_CHECKED_ON } from './hiring-paths.js';
-import {
-  findByWords,
-  type Resolution,
-  resolveAgency,
-  resolvePayPlan,
-  resolveSeries,
-} from './resolve.js';
+import { agencyNamed, findByWords, payPlanNamed, seriesNamed } from './resolve.js';
 import { ANNOUNCEMENT_STATUSES, STATUSES_CHECKED_ON } from './statuses.js';
 
 export const REFERENCE_TOPICS = [
@@ -164,16 +158,16 @@ function openCounter(
 interface CodeLookup {
   /** The entry for a code in uppercase. */
   byCode(list: CodeList, code: string): CodeEntry | undefined;
-  resolve(input: string, list: CodeList): Resolution<CodeEntry>;
+  named(input: string, list: CodeList): CodeEntry | undefined;
 }
 
 const CODE_LOOKUPS: Readonly<Record<CodeListName, CodeLookup>> = {
-  agencies: { byCode: findAgency, resolve: resolveAgency },
+  agencies: { byCode: findAgency, named: agencyNamed },
   series: {
     byCode: ({ byCode }, code) => byCode.get(code.padStart(4, '0')),
-    resolve: (input, list) => resolveSeries(input, list),
+    named: seriesNamed,
   },
-  pay_plans: { byCode: ({ byCode }, code) => byCode.get(code), resolve: resolvePayPlan },
+  pay_plans: { byCode: ({ byCode }, code) => byCode.get(code), named: payPlanNamed },
 };
 
 /**
@@ -189,11 +183,11 @@ function searchCodeList(
 
   const words = toWords(filter);
   const acronym = words.join(' ');
-  const { byCode, resolve } = CODE_LOOKUPS[name];
+  const { byCode, named } = CODE_LOOKUPS[name];
   const startsWithCode = byCode(list, words[0]?.toUpperCase() ?? '') !== undefined;
   if (startsWithCode || list.entries.some((entry) => entry.acronym?.toLowerCase() === acronym)) {
-    const found = resolve(filter, list);
-    if (found.resolved) return [found.entry];
+    const entry = named(filter, list);
+    if (entry) return [entry];
   }
   return findByWords(words, list.entries);
 }

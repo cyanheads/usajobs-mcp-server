@@ -55,10 +55,11 @@ export function countOpenings({ rows }: Listing): OpenCounts {
 export function seriesFromTitles({ rows }: Listing): SeriesFromTitles {
   return (words) => {
     if (words.length === 0) return [];
+    const wanted = [...new Set(words)];
     const titled = rows.filter(
       ({ searchText, title }) =>
         // The search text holds the title's words, and is already split.
-        matchesEveryWord(words, searchText.split(' ')) && matchesEveryWord(words, toWords(title)),
+        matchesEveryWord(wanted, searchText.split(' ')) && matchesEveryWord(wanted, toWords(title)),
     );
     return rank(titled.flatMap(({ series }) => series)).map(([code]) => code);
   };
