@@ -17,6 +17,10 @@ export const MISSES_WITHOUT_CANDIDATES: [input: Record<string, unknown>, hint: s
     'Call usajobs_list_reference with topic series and a word from the occupation as filter.',
   ],
   [
+    { series: ['GS-12'] },
+    'A grade goes in grade_min and grade_max, not in series. To find a series, call usajobs_list_reference with topic series and a word from the occupation as filter.',
+  ],
+  [
     { agencies: ['BIT'], pay_plan: 'zebra' },
     'Call usajobs_list_reference with topic pay_plans to find the code; without a pay plan, grades are compared in GS.',
   ],

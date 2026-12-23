@@ -1,7 +1,7 @@
 /**
  * @fileoverview Reads what a history search covers. The archive says how many announcements each
- * series and agency has before any of them is read, so a scope that is too large is answered
- * with those counts.
+ * series and agency has, or a year has over the whole government, before any of them is read, so
+ * a scope that is too large is answered with those counts.
  * @module services/history/history-plan
  */
 
@@ -31,7 +31,7 @@ export interface DateRange {
   readonly openedTo: string;
 }
 
-/** How many announcements one scope has in one range. */
+/** How many announcements one scope has in one range. Without a code of either kind it is everyone's. */
 export interface WindowCount extends ScopePair, DateRange {
   readonly announcements: number;
 }
@@ -49,7 +49,10 @@ export interface HistoryRead {
 
 /** There are too many to read. */
 export interface HistoryTooBroad {
-  /** One for each year of a single scope if those could be read, else one for each scope. */
+  /**
+   * One for each year of a call without a scope, and of a single scope if those could be read.
+   * Else one for each scope.
+   */
   readonly counts: readonly WindowCount[];
   readonly readAt: number;
   readonly state: 'too_broad';
@@ -58,6 +61,8 @@ export interface HistoryTooBroad {
 /** The call ran out of time. What it read is kept, and the same call goes on from there. */
 export interface HistoryUnderway extends PageProgress {
   readonly state: 'incomplete';
+  /** How many of its years are counted, for a call without a scope that is still counting them. */
+  readonly years?: { readonly counted: number; readonly total: number };
 }
 
 /**
@@ -72,7 +77,10 @@ export function resolveDates(from: string | undefined, to: string | undefined): 
 /**
  * Reads every announcement in the scope, or only counts them when there are too many.
  *
- * @param pairs - At least one, no two alike.
+ * Without a scope it starts with a count for each year, since these are the answer nearly every
+ * time. A year takes USAJOBS about as long to count as a day, so shorter windows gain nothing.
+ *
+ * @param pairs - No two alike. With none, the scope is the whole government.
  * @throws {McpError} `upstream_unavailable`, also when the time ran out before a single page
  * came. The caller's own cancellation passes through.
  */
@@ -81,7 +89,10 @@ export async function readHistory(
   dates: DateRange,
   options: RequestOptions,
 ): Promise<HistoryRead | HistoryTooBroad | HistoryUnderway> {
-  const windows = pairs.map((pair) => ({ ...pair, ...dates }));
+  const isEveryone = pairs.length === 0;
+  const windows: readonly (ScopePair & DateRange)[] = isEveryone
+    ? (countableYears(dates) ?? [dates])
+    : pairs.map((pair) => ({ ...pair, ...dates }));
   using reading = getWindowStore().open(windows, options);
   try {
     const { readAt, totals } = await reading.measure();
@@ -92,7 +103,11 @@ export async function readHistory(
     const byYear = pair && others.length === 0 && (await countByYear(pair, dates, options));
     return { state: 'too_broad', ...(byYear || { readAt, counts: withTotals(windows, totals) }) };
   } catch (error) {
-    return { state: 'incomplete', ...progressAtTimeout(error, reading) };
+    const progress = progressAtTimeout(error, reading);
+    const { measured: counted } = reading;
+    const total = windows.length;
+    const isCounting = isEveryone && total > 1 && counted < total;
+    return { state: 'incomplete', ...progress, ...(isCounting && { years: { counted, total } }) };
   }
 }
 
@@ -102,8 +117,8 @@ async function countByYear(
   dates: DateRange,
   options: RequestOptions,
 ): Promise<Pick<HistoryTooBroad, 'counts' | 'readAt'> | undefined> {
-  const years = splitByYear(dates);
-  if (years.length < 2 || years.length > MAX_COUNTED_YEARS) return;
+  const years = countableYears(dates);
+  if (!years) return;
   const windows = years.map((year) => ({ ...pair, ...year }));
   using reading = getWindowStore().open(windows, options);
   try {
@@ -127,11 +142,13 @@ function withTotals(
   });
 }
 
-/** Cuts a range at each January 1. */
-function splitByYear({ openedFrom, openedTo }: DateRange): DateRange[] {
+/** The range cut at each January 1. Undefined when it is all in one year, or has too many to count. */
+function countableYears({ openedFrom, openedTo }: DateRange): DateRange[] | undefined {
   const first = yearOf(openedFrom);
   const last = yearOf(openedTo);
-  return Array.from({ length: last - first + 1 }, (_, index) => {
+  const length = last - first + 1;
+  if (length < 2 || length > MAX_COUNTED_YEARS) return;
+  return Array.from({ length }, (_, index) => {
     const year = first + index;
     return {
       openedFrom: year === first ? openedFrom : `${year}-01-01`,

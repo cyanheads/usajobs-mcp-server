@@ -7,26 +7,20 @@
 
 import type { Announcement, Place } from '../announcements/announcement.js';
 import { type FilteredRows, filterRows } from '../announcements/filter-rows.js';
-import type { FilterQuery } from '../announcements/filters.js';
 import { buildPlaceTest } from '../announcements/place-filter.js';
 import { type RowPosition, takePage } from '../announcements/row-order.js';
 import { PAST_THE_END } from '../openings/search-notices.js';
-import type { CodeNames } from '../reference/code-names.js';
 import { toEasternDate } from '../usajobs/eastern-date.js';
-import { explainMatches } from './history-notices.js';
-import type { DateRange, HistoryRead } from './history-plan.js';
+import { explainMatches, type HistoryAtHand } from './history-notices.js';
 import { type HistorySummary, summarizeHistory } from './history-summary.js';
 
-export interface HistorySearch {
+export interface HistorySearch extends HistoryAtHand {
   /** The place a cursor names. The page starts with the first row after it. */
   readonly after?: RowPosition | undefined;
-  readonly dates: DateRange;
   /** The most rows on a page. */
   readonly limit: number;
-  readonly names: CodeNames;
-  /** Without the series, agencies, and dates, which the archive has applied. */
-  readonly query: FilterQuery;
-  readonly read: HistoryRead;
+  /** The most pay groups, agencies, and series the counts list. Each has a default of its own. */
+  readonly summaryLimit?: number | undefined;
 }
 
 /** What only a first page carries, with its fields named as `usajobs_search_history` returns them. */
@@ -55,15 +49,11 @@ export interface HistoryMatches {
   readonly rows: readonly Announcement[];
 }
 
-export function searchHistory({
-  after,
-  dates,
-  limit,
-  names,
-  query,
-  read,
-}: HistorySearch): HistoryMatches {
-  const filtered = filterRows(read.rows, query, names);
+export function searchHistory(search: HistorySearch): HistoryMatches {
+  const { after, dates, limit, names, query, read, series, summaryLimit } = search;
+  // Before anything is counted, so that a group's result says what that of a single series does.
+  const rows = series ? filterRows(read.rows, { series }, names).passed : read.rows;
+  const filtered = filterRows(rows, query, names);
   const matches = filtered.passed;
   const judgePlace = buildPlaceTest(query);
   const page = {
@@ -77,11 +67,11 @@ export function searchHistory({
   return {
     ...page,
     counts: {
-      announcements_read: read.rows.length,
+      announcements_read: rows.length,
       ...countUnjudged(filtered),
-      ...summarizeHistory(matches, { dates, names, readOn }),
+      ...summarizeHistory(matches, { dates, limit: summaryLimit, names, readOn }),
     },
-    notices: explainMatches(read, filtered, query, names),
+    notices: explainMatches(search, rows, filtered),
   };
 }
 

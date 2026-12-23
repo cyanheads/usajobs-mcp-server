@@ -303,6 +303,69 @@ describe('why nothing matched', () => {
     ]);
   });
 
+  it('names the keywords that no opening has', () => {
+    expect(search(records, { keywords: 'clerk zebra moth moth' }).notices).toEqual([
+      'Nothing matched, and no single filter or keyword is the cause; drop two or more. Of the keywords, "clerk" alone matches 4.',
+      'No announcement here has the keywords "zebra" or "moth".',
+    ]);
+    // The other groups have the answer, so no keyword is to blame.
+    const { notices } = search({ e: records.e ?? {} }, { keywords: 'tide clerk' });
+    expect(notices).toEqual([
+      'Nothing matched.',
+      '1 announcement matches but accepts only other groups; see limited_to_others.',
+    ]);
+  });
+
+  it('says which keyword does it, in one sentence with the other filters', () => {
+    const query = { keywords: 'clerk zebra', states: ['Oregon'], grade_min: '9' };
+    expect(search(records, query).notices).toEqual(['Nothing matched. Without "zebra", 2 match.']);
+    const moon = { ...records.c, positionTitle: 'Moon Watcher' };
+    expect(
+      search({ ...records, f: moon, g: moon }, { ...query, keywords: 'moon watcher clerk' })
+        .notices,
+    ).toEqual([
+      'Nothing matched, and no single filter or keyword is the cause; drop two or more. Of the keywords, "clerk" alone matches 2.',
+    ]);
+    expect(
+      search(
+        { ...records, f: moon, g: { ...moon, ...oregon } },
+        { ...query, keywords: 'moon clerk' },
+      ).notices,
+    ).toEqual(['Nothing matched. Without "moon", 2 match; without "clerk", 1.']);
+  });
+
+  it('says what a place among the keywords finds as a filter, with the counts it belongs to', () => {
+    const notices = (options: Partial<OpeningsSearch>, more: Records = {}) =>
+      search({ ...records, ...more }, { keywords: 'clerk oregon' }, options).notices;
+    expect(notices({})).toEqual([
+      'Nothing matched. Without "oregon", 4 match. With "oregon" as states instead, 2 match.',
+    ]);
+    expect(notices({ isScoped: true })).toEqual([
+      'Nothing matched in this scope. Without "oregon", 4 match. With "oregon" as states instead, 2 match. Other series and agencies were not checked.',
+    ]);
+    const office = { ...VETERANS, hiringSubelementName: 'Oregon Office' };
+    expect(notices({}, { f: office })).toEqual([
+      'Nothing matched. Without "oregon", 4 match. With "oregon" as states instead, 2 match.',
+      '1 announcement matches but accepts only other groups; see limited_to_others.',
+    ]);
+  });
+
+  it('says it of a short result too, on the first page alone', () => {
+    const office = { ...PUBLIC, hiringSubelementName: 'Oregon Office' };
+    const query = { keywords: 'clerk oregon' };
+    const short = { ...records, f: office };
+    expect(search(short, query)).toMatchObject({
+      found: 'f',
+      notices: ['With "oregon" as states instead, 2 match.'],
+    });
+    const two = { ...short, g: { ...PUBLIC, ...oregon } };
+    expect(search(two, query, { limit: 1 }).notices).toEqual([
+      'With "oregon" as states instead, 3 match.',
+    ]);
+    const after = { k: '2026-12-14', c: '7' };
+    expect(search(two, query, { after }).notices).toEqual([]);
+  });
+
   it('has nothing to advise when there was nothing to find', () => {
     expect(search({ e: records.e ?? {} }, { keywords: 'zebra' }).notices).toEqual([
       'Nothing matched.',
@@ -358,6 +421,17 @@ describe('why nothing matched', () => {
     const query = { series: ['0610'], grade_min: '9' };
     expect(search(records, query, { isScoped: true }).notices).toEqual([
       'Nothing matched in this scope. Other series and agencies were not checked.',
+    ]);
+  });
+
+  it('counts the other series of a scope that was read for a group of them', () => {
+    const query = { series: ['0600'], agencies: [INVENTED_AFFAIRS], grade_min: '9' };
+    expect(search(records, query, { isScoped: true }).notices).toEqual([
+      'Nothing matched in this scope. Without series, 4 match. Other agencies were not checked.',
+    ]);
+    const none = { ...query, states: ['Alaska'] };
+    expect(search(records, none, { isScoped: true }).notices).toEqual([
+      'Nothing matched in this scope. Other agencies were not checked.',
     ]);
   });
 
@@ -467,6 +541,145 @@ describe('remote', () => {
   });
 });
 
+describe('jobs without a place of their own', () => {
+  const remote = {
+    positionlocations: [location('Anywhere in the U.S. (remote job)', null)],
+  };
+  const records: Records = {
+    a: { ...PUBLIC, ...oregon },
+    b: { ...PUBLIC, ...remote },
+    c: { ...PUBLIC, ...negotiable },
+    d: { ...PUBLIC, ...negotiable },
+    e: { ...VETERANS, ...negotiable },
+    f: { ...PUBLIC, positionlocations: [location('Harbor Sector', null)] },
+  };
+  const REMOTE =
+    '1 more is a remote job, which can be done from anywhere in the US: set remote to true to list it.';
+  const NEGOTIABLE =
+    '2 more settle their place after selection: set city to "Location Negotiable", without states, to list them.';
+
+  it.each<Partial<OpeningsQuery>>([{ states: ['Oregon'] }, { city: 'Astoria' }])(
+    'come with the way to list them, beside %o',
+    (place) => {
+      const result = search(records, place, { limit: 1 });
+      expect(result).toMatchObject({ found: 'a', couldNotCompare: { location: 4 } });
+      expect(result.notices).toEqual([REMOTE, NEGOTIABLE]);
+      // What it says works.
+      expect(search(records, { ...place, remote: true }).found).toBe('b');
+      expect(search(records, { city: 'Location Negotiable' }).found).toBe('dc');
+    },
+  );
+
+  it('are left out of the count when something else about them is unknown too', () => {
+    const wage = { payScale: 'WG', minimumGrade: '10', maximumGrade: '10' };
+    const graded: Records = {
+      a: { ...PUBLIC, ...oregon, ...gs('12') },
+      b: { ...PUBLIC, ...remote, ...gs('12') },
+      c: { ...PUBLIC, ...remote, ...wage },
+      d: { ...PUBLIC, ...negotiable, ...gs('12') },
+      e: { ...PUBLIC, ...negotiable, ...wage },
+    };
+    const query = { city: 'Astoria', grade_min: '12' };
+    const { couldNotCompare, notices } = search(graded, query);
+    expect(couldNotCompare).toEqual({ grade: 2, location: 4 });
+    expect(notices.slice(0, 2)).toEqual([
+      REMOTE,
+      '1 more settles its place after selection: set city to "Location Negotiable", without states, to list it.',
+    ]);
+    expect(search(graded, { ...query, remote: true }).found).toBe('b');
+    expect(search(graded, { ...query, city: 'Location Negotiable' }).found).toBe('d');
+  });
+
+  it('are not mentioned again on a later page, or when no place was asked for', () => {
+    const after = { k: '2026-12-14', c: '2' };
+    expect(search(records, { states: ['Oregon'] }, { after }).notices).toEqual([]);
+    expect(search(records).notices).toEqual([]);
+  });
+});
+
+describe('several cities', () => {
+  const inCities = (...cities: string[]) => ({
+    ...PUBLIC,
+    positionlocations: cities.map((city) => location(city, 'Washington')),
+  });
+  const records: Records = {
+    a: inCities('Seattle'),
+    b: inCities('Seattle', 'Tacoma'),
+    c: inCities('Tacoma', 'Yakima'),
+    d: inCities('Yakima'),
+    e: { ...inCities('Olympia'), ...VETERANS },
+    f: { ...PUBLIC, ...negotiable },
+    // Closed, so it is not among what is searched.
+    g: { ...inCities('Spokane'), positionCloseDate: '2026-12-21' },
+  };
+  const NEGOTIABLE =
+    '1 more settles its place after selection: set city to "Location Negotiable", without states, to list it.';
+
+  it('find each job once, and count once what could be in any of them', () => {
+    const result = search(records, { city: ['Seattle', 'Tacoma'] });
+    expect(result).toMatchObject({ found: 'cba', total: 3, couldNotCompare: { location: 1 } });
+    expect(result.notices).toEqual([NEGOTIABLE]);
+    const places = result.matches.flatMap(({ announcement }) => announcement.locations);
+    const wanted = places.filter((place) => result.isWantedPlace?.(place));
+    expect(wanted.map(({ city }) => city)).toEqual(['Tacoma', 'Seattle', 'Tacoma', 'Seattle']);
+  });
+
+  it('can have the jobs without a place among them, as the advice for those says', () => {
+    const { couldNotCompare, found, notices } = search(records, {
+      city: ['Seattle', 'Location Negotiable'],
+    });
+    expect({ couldNotCompare, found, notices }).toEqual({ found: 'fba', notices: [] });
+  });
+
+  it('are named where nothing lists them, on the first page and with other matches too', () => {
+    const query = { city: ['Seattle', 'Tacomma'] };
+    const first = search(records, query, { limit: 1 });
+    expect(first).toMatchObject({ found: 'b', total: 2 });
+    expect(first.notices).toEqual(['No announcement here lists the city "tacomma".', NEGOTIABLE]);
+    expect(search(records, query, { limit: 1, after: first.next })).toMatchObject({
+      found: 'a',
+      notices: [],
+    });
+  });
+
+  it('are named after what freed nothing, in a scope too', () => {
+    expect(search(records, { city: 'Seattle, Tacoma' }).notices).toEqual([
+      'Nothing matched. Without city, 5 match.',
+      'No announcement here lists the city "seattle, tacoma".',
+      'For several cities, pass a list: ["seattle","tacoma"].',
+      NEGOTIABLE,
+    ]);
+    expect(search(records, { city: 'Spokane' }, { isScoped: true }).notices).toEqual([
+      'Nothing matched in this scope. Without city, 5 match. Other series and agencies were not checked.',
+      'No announcement here lists the city "spokane".',
+      NEGOTIABLE,
+    ]);
+  });
+
+  it('are listed when a job for some other group is there, or another filter leaves it out', () => {
+    expect(search(records, { city: 'Olympia' }).notices.join(' ')).not.toContain('No announcement');
+    const { notices } = search(records, { city: 'Yakima', states: ['Oregon'] });
+    expect(notices.join(' ')).not.toContain('No announcement');
+  });
+
+  it('leave no remote job out unless all are abroad', () => {
+    const remote = {
+      ...PUBLIC,
+      positionlocations: [location('Anywhere in the U.S. (remote job)', null)],
+    };
+    const everywhere: Records = { ...records, r: remote };
+    const find = (...city: string[]) => search(everywhere, { city, remote: true });
+    expect(find('Tacomma', 'Tokyo, Japan')).toMatchObject({
+      found: 'r',
+      notices: ['A remote job can be done from anywhere in the US, so city left none of them out.'],
+    });
+    expect(find('Tokyo, Japan', 'London, UK')).toMatchObject({
+      found: '',
+      notices: ['Nothing matched. Without city, 1 matches.'],
+    });
+  });
+});
+
 describe('the place a filter asked for', () => {
   it('picks the locations that match, and not those that only might', () => {
     const { isWantedPlace } = search({ a: { ...PUBLIC, ...oregon } }, { states: ['Oregon'] });
@@ -538,6 +751,7 @@ describe('the advice, tried out', () => {
 
   it.each<Partial<OpeningsQuery>>([
     { states: ['Alaska'] },
+    { states: ['Alaska'], city: ['Savannah', 'Astoria'] },
     { states: ['Oregon'], city: 'Savannah' },
     { states: ['Oregon'], city: 'Savannah', country: 'US', keywords: 'clerk' },
     { series: ['1360'], salary_min: 80_000, states: ['Oregon'] },
@@ -548,16 +762,22 @@ describe('the advice, tried out', () => {
     { hiring_paths: ['graduates'], targeted_only: true, states: ['Georgia'], grade_max: '9' },
     { remote: true, states: ['Oregon'], series: ['1360'] },
     { opened_since: '2026-12-15', closes_by: '2027-01-08', agencies: [INVENTED_AFFAIRS] },
+    { keywords: 'clerk oregon' },
+    { keywords: 'oceanography zebra', hiring_paths: ['vet'], work_schedules: ['part-time'] },
+    { keywords: 'clerk computer', states: ['Oregon'], targeted_only: true, hiring_paths: ['vet'] },
   ])('finds what it promises: %o', (query) => {
     const result = search(records, query);
     expect(result.total).toBe(0);
-    const promised = [...result.notices.join(' ').matchAll(/[Ww]ithout (\w+), (\d+)/g)].map(
-      ([, param = '', count]) => [param, Number(count)] as const,
-    );
+    const promised = [
+      ...result.notices.join(' ').matchAll(/[Ww]ithout (?:"([^"]+)"|(\w+)), (\d+)/g),
+    ];
     expect(promised.length).toBeGreaterThan(0);
-    for (const [param, count] of promised) {
-      const { total } = search(records, { ...query, [param]: undefined });
-      expect(total, `without ${param}`).toBe(count);
+    for (const [phrase, keyword, param = '', count] of promised) {
+      const rest = keyword
+        ? { keywords: query.keywords?.replace(keyword, '').trim() }
+        : { [param]: undefined };
+      const { total } = search(records, { ...query, ...rest });
+      expect(total, phrase).toBe(Number(count));
     }
   });
 });

@@ -60,9 +60,13 @@ export function postedIn(
   );
 }
 
-/** What a request asked for: `1360 2023-01-01..2026-12-22 #2` is the second page of that window. */
+/**
+ * What a request asked for: `1360 2023-01-01..2026-12-22 #2` is the second page of that window.
+ * One for every series and agency begins with `all`.
+ */
 export function pageName({ page, query }: PageRequest): string {
-  const scope = query.PositionSeries ?? query.HiringDepartmentCodes ?? query.HiringAgencyCodes;
+  const { HiringAgencyCodes: agency, HiringDepartmentCodes: department, PositionSeries } = query;
+  const scope = PositionSeries ?? department ?? agency ?? 'all';
   return `${scope} ${query.StartPositionOpenDate ?? ''}..${query.EndPositionOpenDate} #${page}`;
 }
 

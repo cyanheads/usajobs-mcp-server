@@ -1,7 +1,8 @@
 /**
  * @fileoverview Tests for the codes in the filters of a call: which lists they need, values that
  * hold several, how often a list is looked through, grades that name their pay plan, groups of
- * agencies, what a miss carries, and how the result reads.
+ * agencies, what a miss carries, how the result reads, and what a caller is told of codes that
+ * leave something out or are retired.
  * @module tests/tools/shared/filter-codes.test
  */
 
@@ -13,8 +14,10 @@ import {
   byParameter,
   type CodeInputs,
   explainFiledApart,
+  explainRetired,
   type FilterCodeOptions,
   resolveFilterCodes,
+  resolveOneAgency,
   typedGrades,
 } from '@/mcp-server/tools/shared/filter-codes.js';
 import { getOpeningsSnapshot } from '@/services/openings/openings-snapshot.js';
@@ -120,8 +123,43 @@ describe('a value', () => {
       ['1360', '2210'],
     ],
     [['303'], ['0303']],
+    // The pay plan and the words around a code, beside every older form.
+    [
+      ['GS-2210, gs610, the 1550 series', '1360 Oceanography'],
+      ['2210', '0610', '1550', '1360'],
+    ],
+    [['GS-2210', '2210 series', '2210'], ['2210']],
+    // A group is one code, beside those that it covers as well.
+    [['1300', '13xx, the 1300s', 'GS-1300 series', '1300 Group of 1 series'], ['1300']],
+    [
+      ['2210, 1300', '1360', 'nurse, 0300'],
+      ['2210', '1300', '1360', '0610', '0300'],
+    ],
   ])('%o holds the series %o', async (series, codes) => {
     expect(codesIn((await resolve({ series })).series)).toEqual(codes);
+  });
+
+  it('that is a group reads as one, with how many series it has', async () => {
+    add('occupationalseries', code({ Code: '1301', Value: 'General Tide Science' }));
+    const { bare, named } = byParameter(await resolve({ series: ['the 1300s', '2210'] }));
+    expect(bare.series).toEqual(['1300', '2210']);
+    expect(named.series).toEqual([
+      '1300 Group of 2 series',
+      '2210 Information Technology Management',
+    ]);
+  });
+
+  it('that fails beside a group is the one reported', async () => {
+    expect(await missed({ series: ['1300', '9800'] })).toMatchObject({
+      message: 'No series matches "9800".',
+      data: { reason: 'unknown_series', input: '9800', candidates: [] },
+    });
+  });
+
+  it('that names a series with a pay plan in front does not ask for that plan', async () => {
+    const { bare, named } = byParameter(await resolve({ series: ['GS-2210', 'WG-303'] }));
+    expect(bare.series).toEqual(['2210', '0303']);
+    expect(named).not.toHaveProperty('pay_plan', expect.anything());
   });
 
   it('is a name with commas before it is several', async () => {
@@ -314,6 +352,19 @@ describe('a miss', () => {
       { code: '1360' },
       { code: '0303' },
     ]);
+  });
+
+  it('of a grade in place of a series suggests none, though titles have those words', async () => {
+    await hold([
+      sparseAnnouncement({ positionTitle: 'Tide Clerk, GS-12', ...inSeries('1360') }),
+      sparseAnnouncement({ usajobsControlNumber: 2, ...inSeries('0303') }),
+    ]);
+    for (const typed of ['GS-12', '12', 'GS-11, GS-12']) {
+      const { data, message } = await missed({ series: [typed] });
+      expect(message).toBe(`No series matches "${typed}".`);
+      expect(data).toMatchObject({ candidates: [], candidate_count: 0 });
+      expect(data?.recovery).toMatchObject({ hint: expect.stringMatching(/grade_min.*grade_max/) });
+    }
   });
 
   it.each<[CodeInputs, string]>([
@@ -581,6 +632,227 @@ describe('a call that names an agency with jobs under another code', () => {
     ['as the other alone', { agencies: ['AFNG'], current_agency: 'DD83' }, []],
   ])('%s is told so', async (_, inputs, sentences) => {
     expect(explainFiledApart(await resolve(inputs))).toEqual(sentences);
+  });
+});
+
+describe('a call that names a retired code', () => {
+  beforeEach(() => {
+    const agency = (Code: string, Value: string, ParentCode?: string) =>
+      code({ Code, Value, ...(ParentCode && { ParentCode }) });
+    const retired = (...entry: Parameters<typeof agency>) => ({
+      ...agency(...entry),
+      IsDisabled: 'Yes',
+    });
+    const agencies = [
+      ...AGENCIES,
+      // Nothing newer goes by their names, but their department has agencies.
+      { ...retired('QXOL', 'Bureau of Whale Oil', 'QX'), Acronym: 'BWO' },
+      retired('QXOK', 'Kelp Registry', 'QX'),
+      // The name has a newer code: in the same department, and in a group.
+      retired('QXOT', 'Bureau of Imaginary Tides', 'QX'),
+      retired('QXFB', 'Ferry Board', 'QX'),
+      agency('FB00', 'Ferry Board', 'OT'),
+      // The parent is a group, missing, or a department with no agency left.
+      retired('KSOL', 'Kite Safety Commission', 'OT'),
+      retired('OLDN', 'Lamplighter Corps'),
+      retired('OLDY', 'Signal Fire Corps', 'YY'),
+      retired('RX02', 'Old Sailors Home - North', 'RX'),
+      // Whole departments: one in use, one that is only known by its retired code, one whose name
+      // moved to another department, and one whose name stayed in it.
+      retired('SX', 'Sextant Institution'),
+      agency('SX03', 'Sextant Institution', 'OT'),
+      retired('RX', 'Old Sailors Homes'),
+      retired('LX00', 'Tidal Court', 'OT'),
+      agency('JX03', 'Tidal Court', 'QX'),
+      retired('HX00', 'Harbor Finance Agency', 'OT'),
+      agency('HXHA', 'Harbor Finance Agency', 'OT'),
+    ];
+    const series = [
+      ...SERIES,
+      { ...code({ Code: '0351', Value: 'Printing Clerk' }), IsDisabled: 'Yes' },
+      { ...code({ Code: '1211', Value: 'Copyright Technician' }), IsDisabled: 'Yes' },
+    ];
+    codeLists.instead = (name) => {
+      if (name === 'agencysubelements') return json(codeListBody(agencies));
+      return name === 'occupationalseries' ? json(codeListBody(series)) : undefined;
+    };
+  });
+
+  const nothing = () => false;
+  const everything = () => true;
+  const IN_AFFAIRS =
+    'usajobs_list_reference with topic agencies and parent QX lists the current agencies of the Department of Invented Affairs';
+  const BY_WORD =
+    'usajobs_list_reference with topic agencies and a word from the name as filter searches the current codes';
+  const WHALE_OIL =
+    'QXOL (Bureau of Whale Oil) is a retired code, so its announcements may be filed under a newer one.';
+
+  it.each<[string, CodeInputs, string[]]>([
+    [
+      'whose name an active agency has',
+      { agencies: ['QXOT'] },
+      [
+        'QXOT is a retired code. Bureau of Imaginary Tides now has the code QXTB; search that as well.',
+      ],
+    ],
+    [
+      'whose name moved to another department',
+      { agencies: ['QXFB'] },
+      ['QXFB is a retired code. Ferry Board now has the code FB00; search that as well.'],
+    ],
+    ['of a department', { agencies: ['qxol'] }, [`${WHALE_OIL} ${IN_AFFAIRS}.`]],
+    // No active agency has the name, so it stands for the retired one.
+    ['by its name', { agencies: ['Bureau of Whale Oil'] }, [`${WHALE_OIL} ${IN_AFFAIRS}.`]],
+    ['by its acronym', { agencies: ['BWO, BIT'] }, [`${WHALE_OIL} ${IN_AFFAIRS}.`]],
+    [
+      'of a group',
+      { agencies: ['KSOL'] },
+      [
+        `KSOL (Kite Safety Commission) is a retired code, so its announcements may be filed under a newer one. ${BY_WORD}.`,
+      ],
+    ],
+    [
+      'without a parent',
+      { agencies: ['Lamplighter Corps'] },
+      [
+        `OLDN (Lamplighter Corps) is a retired code, so its announcements may be filed under a newer one. ${BY_WORD}.`,
+      ],
+    ],
+    [
+      'whose parent is not listed',
+      { agencies: ['OLDY'] },
+      [
+        `OLDY (Signal Fire Corps) is a retired code, so its announcements may be filed under a newer one. ${BY_WORD}.`,
+      ],
+    ],
+    [
+      'whose department has no active agency',
+      { agencies: ['RX02'] },
+      [
+        `RX02 (Old Sailors Home - North) is a retired code, so its announcements may be filed under a newer one. ${BY_WORD}.`,
+      ],
+    ],
+    ['beside an active one', { agencies: ['QXOL', 'QXTB'] }, [`${WHALE_OIL} ${IN_AFFAIRS}.`]],
+    [
+      'beside others of its department',
+      { agencies: ['QXOL', 'QXOK', 'QXOT'] },
+      [
+        `QXOL (Bureau of Whale Oil) and QXOK (Kelp Registry) are retired codes, so their announcements may be filed under newer ones. ${IN_AFFAIRS}.`,
+        'QXOT is a retired code. Bureau of Imaginary Tides now has the code QXTB; search that as well.',
+      ],
+    ],
+    [
+      'as the employer, whose name an active agency has',
+      { current_agency: 'QXOT' },
+      [
+        'QXOT is a retired code. Bureau of Imaginary Tides now has the code QXTB; pass that as current_agency.',
+      ],
+    ],
+    [
+      'as the employer, of a department',
+      { current_agency: 'QXOL' },
+      [
+        `QXOL (Bureau of Whale Oil) is a retired code, so its internal jobs may be filed under a newer one. ${IN_AFFAIRS}; pass the current code as current_agency.`,
+      ],
+    ],
+    [
+      'as the employer, without a parent',
+      { current_agency: 'OLDN' },
+      [
+        `OLDN (Lamplighter Corps) is a retired code, so its internal jobs may be filed under a newer one. ${BY_WORD}; pass the current code as current_agency.`,
+      ],
+    ],
+    [
+      'of a series',
+      { series: ['351'] },
+      [
+        '0351 (Printing Clerk) is a retired code, so its announcements may be filed under a newer one. usajobs_list_reference with topic series and a word from the name as filter searches the current codes.',
+      ],
+    ],
+    [
+      'of several series, beside an active one',
+      { series: ['0351, 1211', '1360'] },
+      [
+        '0351 (Printing Clerk) and 1211 (Copyright Technician) are retired codes, so their announcements may be filed under newer ones. usajobs_list_reference with topic series and a word from the name as filter searches the current codes.',
+      ],
+    ],
+    [
+      'of a series beside a group that it is not in, but not of one beside its own',
+      { series: ['0351', '0300', '1211'] },
+      [
+        '1211 (Copyright Technician) is a retired code, so its announcements may be filed under a newer one. usajobs_list_reference with topic series and a word from the name as filter searches the current codes.',
+      ],
+    ],
+  ])(
+    '%s is told where to look, whether or not anything was found',
+    async (_, inputs, sentences) => {
+      const codes = await resolve(inputs);
+      expect(explainRetired(codes, nothing)).toEqual(sentences);
+      expect(explainRetired(codes, everything)).toEqual(sentences);
+    },
+  );
+
+  it.each<[string, CodeInputs]>([
+    ['none', { agencies: ['QX', 'QXTB', 'OT'], current_agency: 'BIT', series: ['1360'] }],
+    // Its one series is retired, and the group is no code that anything replaced.
+    ['a group of series that are all retired', { series: ['1200'] }],
+    ['one by a name that an active agency has', { agencies: ['Bureau of Imaginary Tides'] }],
+    ['one beside its successor', { agencies: ['QXOT', 'QXTB'] }],
+    ["one beside its successor's department", { agencies: ['QXOT', 'QX'] }],
+    ["one beside its successor's group", { agencies: ['QXFB', 'OT'] }],
+    ['one beside its own department', { agencies: ['QXOL', 'QX'] }],
+    // It stands for the department `HX`, which the newer code is in, so the search has it all.
+    ['a department that holds its successor', { agencies: ['HX00'], current_agency: 'HX00' }],
+    ['a department in use that holds its successor', { agencies: ['SX'], current_agency: 'SX' }],
+  ])('is told nothing if it names %s', async (_, inputs) => {
+    expect(explainRetired(await resolve(inputs), nothing)).toEqual([]);
+  });
+
+  it('for a whole department is told so only when nothing was found there', async () => {
+    const codes = await resolve({ agencies: ['RX', 'LX00', 'QXTB'], current_agency: 'RX' });
+    const homes = 'RX (Old Sailors Homes) is a retired code';
+    const court = 'LX00 is a retired code. Tidal Court now has the code JX03; search that as well.';
+    const sailors = `${homes}, so its announcements may be filed under a newer one. ${BY_WORD}.`;
+    const employer = `${homes}, so its internal jobs may be filed under a newer one. ${BY_WORD}; pass the current code as current_agency.`;
+
+    expect(explainRetired(codes, nothing)).toEqual([sailors, court, employer]);
+    expect(explainRetired(codes, (department) => department === 'RX')).toEqual([court]);
+    expect(explainRetired(codes, (department) => department === 'LX')).toEqual([sailors, employer]);
+    expect(explainRetired(codes, everything)).toEqual([]);
+  });
+
+  it('for one agency and for its whole department is told of the department alone', async () => {
+    const codes = await resolve({ agencies: ['RX02', 'RX'] });
+    expect(explainRetired(codes, nothing)).toEqual([expect.stringMatching(/^RX \(Old Sailors/)]);
+    expect(explainRetired(codes, everything)).toEqual([]);
+  });
+});
+
+describe('one agency', () => {
+  const lookUp = (typed: string) => {
+    const { deadline, fail } = options();
+    return settle(resolveOneAgency(typed, { deadline, fail }));
+  };
+
+  it.each([
+    ['QX', 'QX'],
+    ['diva', 'QX'],
+    ['Invented Affairs', 'QX'],
+    ['QX Department of Invented Affairs', 'QX'],
+    ['zp', 'ZP00'],
+    ['OT', 'OT'],
+  ])('is found by %s', async (typed, found) => {
+    expect(await lookUp(typed)).toMatchObject({ value: { code: found } });
+  });
+
+  it('that is none, or several, fails as a value of agencies does', async () => {
+    for (const typed of ['zebra', 'OII', 'invented']) {
+      const alone = await lookUp(typed);
+      if (alone.status === 'fulfilled') throw new Error('Expected an error');
+      const { data, message } = await missed({ agencies: [typed] });
+      expect(alone.reason).toMatchObject({ message, data });
+      expect(data?.reason).toBe('unknown_agency');
+    }
   });
 });
 

@@ -106,6 +106,22 @@ describe('a scope read live', () => {
       { series: ['1360', '1360'], agencies: [TIDES, TIDES] },
       [{ PositionSeries: '1360', HiringAgencyCodes: 'QXTB' }],
     ],
+    // USAJOBS answers a group's code as if it had no jobs, so none may ever be sent.
+    [
+      'the department alone when the series are a group',
+      { series: ['1300'], agencies: [QX] },
+      [{ HiringDepartmentCodes: 'QX' }],
+    ],
+    [
+      'each agency once when a group is beside a series',
+      { series: ['0303', '1300'], agencies: [QX, TIDES] },
+      [{ HiringDepartmentCodes: 'QX' }, { HiringAgencyCodes: 'QXTB' }],
+    ],
+    [
+      'an agency once for two groups and more series than fit',
+      { series: ['1300', '0300', '1360', '0303', '0610', '1550'], agencies: [TIDES] },
+      [{ HiringAgencyCodes: 'QXTB' }],
+    ],
   ])('asks for %s', async (_, query, scopes) => {
     archive.records = numbered(1, 3, { hiringAgencyCode: 'QXTB', ...inSeries('1360', '0303') });
 
@@ -197,6 +213,27 @@ describe('a scope that takes the full listing instead', () => {
     expect(scopesAsked()).toEqual([]);
   });
 
+  it.each<[string, FilterQuery]>([
+    ['a group of series', { series: ['1300'] }],
+    ['a group beside a series that could be read', { series: ['1360', '1300'] }],
+    [
+      'a group of series with more agencies than are read',
+      {
+        series: ['1300'],
+        agencies: ['QXTB', 'QXHB', 'QXIG', 'QXAA', 'QXAB', 'QXAC'].map((agencyCode) => ({
+          agencyCode,
+          parent: 'QX',
+        })),
+      },
+    ],
+  ])('%s', async (_, query) => {
+    archive.records = everything();
+    const source = await found(query);
+    expect(source).toMatchObject({ state: 'ready', isScoped: false });
+    expect(numbersOf(source)).toHaveLength(6);
+    expect(scopesAsked()).toEqual([]);
+  });
+
   it('no series or agency at all', async () => {
     archive.records = everything();
     expect(await found({ states: ['Oregon'] })).toMatchObject({ isScoped: false });
@@ -221,6 +258,17 @@ describe('a scope that takes the full listing instead', () => {
     // Their first pages told the size, and no more were asked for.
     expect(scopesAsked()).toHaveLength(2);
     expect(listingAsked().length).toBeGreaterThan(0);
+  });
+
+  it('for a group of series what counts is all that the agency has', async () => {
+    archive.thin = true;
+    archive.records = [
+      ...numbered(1, 1, { ...inSeries('1360'), hiringAgencyCode: 'QXTB' }),
+      ...numbered(2, 2000, { ...inSeries('0303'), hiringAgencyCode: 'QXTB' }),
+    ];
+    const source = await found({ series: ['1300'], agencies: [TIDES] });
+    expect(source).toMatchObject({ state: 'ready', isScoped: false });
+    expect(scopesAsked()).toEqual([{ HiringAgencyCodes: 'QXTB', page: 1 }]);
   });
 });
 

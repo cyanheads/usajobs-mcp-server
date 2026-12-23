@@ -83,6 +83,7 @@ export interface Announcement extends StoredAnnouncement {
 const AGENCY_CODE = /^[A-Z0-9]{2,4}$/;
 const UNITED_STATES = 'United States';
 const REMOTE_CITY = 'Anywhere in the U.S. (remote job)';
+const NEGOTIABLE_CITY = 'Location Negotiable After Selection';
 const ACCEPTING_STATUS = 'Accepting applications';
 const CANCELED_STATUS = 'Job canceled';
 /** The divisor 5 U.S.C. 5504(b) sets between a yearly and an hourly rate of pay. */
@@ -157,6 +158,11 @@ export function hiringAgency(
 /** Whether the job can be done from anywhere in the US. */
 export function isRemote({ locations }: StoredAnnouncement): boolean {
   return locations.some(isRemotePlace);
+}
+
+/** Whether one of its locations is settled only after a selection. */
+export function isPlaceNegotiable({ locations }: StoredAnnouncement): boolean {
+  return locations.some(({ city }) => city === NEGOTIABLE_CITY);
 }
 
 /** Whether a location stands for anywhere in the US. */

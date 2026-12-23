@@ -14,11 +14,13 @@ import {
   listReferenceTool,
 } from '@/mcp-server/tools/definitions/list-reference.tool.js';
 import { searchOpeningsTool } from '@/mcp-server/tools/definitions/search-openings.tool.js';
+import { STATUSES } from '@/services/announcements/filters.js';
 import {
   disposeOpeningsSnapshot,
   getOpeningsSnapshot,
   initOpeningsSnapshot,
 } from '@/services/openings/openings-snapshot.js';
+import { ANNOUNCEMENT_STATUSES, STATUS_ALIASES } from '@/services/reference/statuses.js';
 import { inSeries, openTo } from '../helpers/announcements.js';
 import { track } from '../helpers/clock.js';
 import { HOUR, NOON, SECOND } from '../helpers/openings.js';
@@ -374,9 +376,14 @@ describe('a filter', () => {
     ['series', '0343', ['0343']],
     ['series', '343', ['0343']],
     ['series', '0343 Management and Program Analysis', ['0343']],
+    ['series', 'GS-343', ['0343']],
+    ['series', 'the 2210 series', ['2210']],
+    ['series', 'GS-343 Management and Program Analysis', ['0343']],
+    ['series', '0099 series', ['0099']],
+    ['series', 'GS-2210-12', []],
     ['series', '99', ['0099']],
     ['series', 'Nurse', ['0605', '0610', '0620']],
-    ['series', 'nurses', []],
+    ['series', 'nurses', ['0605', '0610', '0620']],
     ['series', 'Electrician', ['2805', '9940']],
     ['series', '34', []],
     ['pay_plans', 'gs', ['GS']],
@@ -395,8 +402,23 @@ describe('a filter', () => {
     ['statuses', '4', ['4']],
     ['statuses', 'none', ['none']],
     ['statuses', 'review', ['3']],
+    ['statuses', 'under review', ['3']],
+    ['statuses', 'reviewing applications', ['3']],
+    ['statuses', 'closed', ['2']],
+    ['statuses', 'selected', ['5']],
     ['statuses', 'hiring complete', ['5']],
     ['statuses', 'cancel', ['4']],
+    ['statuses', 'canceled', ['4']],
+    ['statuses', 'cancelled', ['4']],
+    ['statuses', 'Cancelled', ['4']],
+    ['statuses', 'job cancelled', ['4']],
+    ['statuses', 'not published', ['none']],
+    ['statuses', 'not-published', ['none']],
+    // None of these is one status: a selection is no hire, and dates decide what is open.
+    ['statuses', 'filled', []],
+    ['statuses', 'hired', []],
+    ['statuses', 'open', []],
+    ['statuses', 'withdrawn', []],
     ['coverage', 'snapshot', ['snapshot']],
     ['coverage', 'announcements', ['snapshot', 'history']],
     // One grade is each range that holds it.
@@ -423,6 +445,31 @@ describe('a filter', () => {
         : topic === 'grades'
           ? GRADES_NOTICE
           : undefined,
+    );
+  });
+
+  it('of statuses finds one entry for every name that an input takes', async () => {
+    const names = [...STATUS_ALIASES, ...STATUSES.map((value) => [value, value] as const)];
+    for (const [name, value] of names) {
+      const { entries } = await list({ topic: 'statuses', filter: name });
+      const { code: one } = ANNOUNCEMENT_STATUSES.find((status) => status.value === value) ?? {};
+      expect(
+        entries.map((entry) => entry.code),
+        name,
+      ).toEqual([one]);
+    }
+  });
+
+  it('that has another name for a status finds the entry as it always reads', async () => {
+    const [canceled] = (await list({ topic: 'statuses', filter: 'cancelled' })).entries;
+    expect(canceled).toEqual({
+      code: '4',
+      label: 'Job canceled',
+      description: 'The agency canceled it. It may be announced again under a new number.',
+    });
+    const result = await call({ topic: 'statuses', filter: 'not published' });
+    expect(plainText(result).split('\n')[0]).toBe(
+      '- **none** No status · The announcement has no status field. It was posted today, and USAJOBS has not set a status yet.',
     );
   });
 
@@ -456,6 +503,288 @@ describe('a filter', () => {
     expect(await failed({ topic: 'statuses', filter: 'x'.repeat(201) })).toMatchObject({
       code: JsonRpcErrorCode.InvalidParams,
       data: { issues: [{ path: ['filter'] }] },
+    });
+  });
+});
+
+describe('a group of series as the filter', () => {
+  const topic = 'series';
+  const noticeOf = (group: string, digits: string) =>
+    `series takes ${group} itself, for every series whose code begins with ${digits}; usajobs_search_history needs an agency with it.`;
+
+  it('lists its series in code order, without itself, on both surfaces', async () => {
+    const result = await call({ topic, filter: '0600' });
+    expect(dataOf<Data>(result)).toMatchObject({
+      entries: [
+        { code: '0605', label: 'Nurse Anesthetist' },
+        { code: '0610', label: 'Nurse' },
+        { code: '0620', label: 'Practical Nurse' },
+      ],
+      totalCount: 3,
+      notice: noticeOf('0600', '06'),
+    });
+    expect(plainText(result).split('\n').slice(0, 3)).toEqual([
+      '- **0605** Nurse Anesthetist',
+      '- **0610** Nurse',
+      '- **0620** Practical Nurse',
+    ]);
+    expect(plainText(result)).toContain(noticeOf('0600', '06'));
+  });
+
+  it.each([600, '06xx', 'the 0600s', 'GS-0600', '0600 series', '0600 Group of 3 series'])(
+    'answers to %s',
+    async (filter) => {
+      const data = await list({ topic, filter });
+      expect(codesOf(data)).toEqual(['0605', '0610', '0620']);
+      expect(data.notice).toBe(noticeOf('0600', '06'));
+    },
+  );
+
+  it('lists the retired ones, marked, only when there are no others', async () => {
+    const series = [
+      code({ Code: '1360', Value: 'Oceanography' }),
+      retired({ Code: '1361', Value: 'Whale Counting' }),
+      retired({ Code: '2305', Value: 'Lamp Oil Delivery' }),
+      retired({ Code: '2301', Value: 'Lamp Oil Sales' }),
+    ];
+    codeLists.instead = () => json(codeListBody(series));
+    expect((await list({ topic, filter: '1300' })).entries).toEqual([
+      { code: '1360', label: 'Oceanography' },
+    ]);
+    const result = await call({ topic, filter: '2300' });
+    expect(dataOf<Data>(result)).toMatchObject({
+      entries: [
+        { code: '2301', label: 'Lamp Oil Sales', active: false },
+        { code: '2305', label: 'Lamp Oil Delivery', active: false },
+      ],
+      totalCount: 2,
+      notice: noticeOf('2300', '23'),
+    });
+    expect(plainText(result)).toContain('- **2301** Lamp Oil Sales · active: false');
+  });
+
+  it('goes with pages and the order by open announcements', async () => {
+    await hold(open(inSeries('0620'), inSeries('0620'), inSeries('0610'), inSeries('1360')));
+    const input = { topic, filter: '0600', sort: 'open_announcements', limit: 2 };
+    const first = await list(input);
+    expect(first).toMatchObject({
+      entries: [
+        { code: '0620', open_announcements: 2 },
+        { code: '0610', open_announcements: 1 },
+      ],
+      totalCount: 3,
+      notice: noticeOf('0600', '06'),
+    });
+    const second = await list({ ...input, cursor: first.next_cursor });
+    expect(second.entries).toEqual([
+      { code: '0605', label: 'Nurse Anesthetist', open_announcements: 0 },
+    ]);
+    expect(second).not.toHaveProperty('next_cursor');
+  });
+
+  it.each(['9800', '0600 Medicine', '00'])('is not %s', async (filter) => {
+    const { entries, notice } = await list({ topic, filter });
+    expect(entries).toEqual([]);
+    expect(notice).toMatch(/^No series entry matches\. /);
+  });
+
+  it('is one for no other topic', async () => {
+    // The code of an agency can end the same way.
+    const { entries, notice } = await list({ topic: 'agencies', filter: 'KS00' });
+    expect(entries).toHaveLength(1);
+    expect(notice).toBeUndefined();
+    expect((await list({ topic: 'agencies', filter: '0600' })).entries).toEqual([]);
+  });
+});
+
+describe('a parent', () => {
+  const AFFAIRS = 'QX Department of Invented Affairs';
+  const topic = 'agencies';
+
+  it.each<[parent: string, codes: string[]]>([
+    ['QX', ['QX00', 'QXHB', 'QXIG', 'QXTB']],
+    ['qx', ['QX00', 'QXHB', 'QXIG', 'QXTB']],
+    ['DIVA', ['QX00', 'QXHB', 'QXIG', 'QXTB']],
+    ['Invented Affairs', ['QX00', 'QXHB', 'QXIG', 'QXTB']],
+    // As the entries themselves print it.
+    [AFFAIRS, ['QX00', 'QXHB', 'QXIG', 'QXTB']],
+    // Departments in a department, without the agencies of those.
+    ['DOD', ['AF', 'AR', 'NV']],
+    // A group, and a department that is listed only by its 00.
+    ['OT', ['KS00']],
+    ['zp', ['ZPIG']],
+  ])('%s has the active agencies %o', async (parent, codes) => {
+    const data = await list({ topic, parent });
+    expect(codesOf(data)).toEqual(codes);
+    expect(data.totalCount).toBe(codes.length);
+    expect(data).not.toHaveProperty('notice');
+  });
+
+  it('lists its agencies on both surfaces', async () => {
+    const result = await call({ topic, parent: 'QX', limit: 2 });
+    expect(dataOf<Data>(result)).toMatchObject({
+      entries: [
+        { code: 'QX00', parent: AFFAIRS },
+        { code: 'QXHB', parent: AFFAIRS },
+      ],
+      totalCount: 4,
+      next_cursor: expect.any(String),
+    });
+    expect(plainText(result).split('\n').slice(0, 2)).toEqual([
+      `- **QX00** Invented Affairs Headquarters (DIVA) · part of ${AFFAIRS}`,
+      `- **QXHB** Harbor Lights Administration (HLA) · part of ${AFFAIRS}`,
+    ]);
+  });
+
+  it.each<[filter: string, codes: string[]]>([
+    ['QXHB', ['QXHB']],
+    ['office', ['QXIG']],
+    // Two agencies have the acronym, and one of them is here.
+    ['OII', ['QXIG']],
+    // The department's acronym, which only its headquarters has here.
+    ['DIVA', ['QX00']],
+    // A retired one is found by its code or acronym, as without a parent.
+    ['QXOL', ['QXOL']],
+    ['BWO', ['QXOL']],
+  ])('narrows the filter %s to %o', async (filter, codes) => {
+    const data = await list({ topic, parent: 'QX', filter });
+    expect(codesOf(data)).toEqual(codes);
+    expect(data.totalCount).toBe(codes.length);
+  });
+
+  it.each(['ZPIG', 'kite', 'whale', 'PPB', 'QX', '***'])(
+    'has nothing for a filter that finds others or itself: %s',
+    async (filter) => {
+      const result = await call({ topic, parent: 'DIVA', filter });
+      expect(dataOf<Data>(result)).toMatchObject({
+        entries: [],
+        totalCount: 0,
+        notice: `No agencies entry under ${AFFAIRS} matches. Omit filter to see what is listed there, or omit parent to search every agency.`,
+      });
+      expect(plainText(result)).toContain(`No agencies entry under ${AFFAIRS} matches.`);
+    },
+  );
+
+  it.each([
+    ['BIT', 'QXTB Bureau of Imaginary Tides'],
+    ['QXOL', 'QXOL Bureau of Whale Oil'],
+  ])('without agencies says so: %s', async (parent, name) => {
+    expect(await list({ topic, parent })).toMatchObject({
+      entries: [],
+      totalCount: 0,
+      notice: `No agency in use is listed under ${name}. Omit parent to list every agency.`,
+    });
+  });
+
+  it('goes with the order by open announcements, page by page', async () => {
+    await hold(
+      open(
+        { hiringAgencyCode: 'QXTB' },
+        { hiringAgencyCode: 'QXTB' },
+        { hiringAgencyCode: 'QXIG' },
+        { hiringDepartmentCode: 'KS', hiringAgencyCode: 'KS00' },
+      ),
+    );
+    const input = { topic, parent: 'QX', sort: 'open_announcements', limit: 1 };
+    const pages: Data[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await list({ ...input, cursor });
+      pages.push(page);
+      cursor = page.next_cursor;
+    } while (cursor !== undefined && pages.length < 10);
+
+    expect(
+      pages.map(({ entries: [entry] }) => [entry?.code, entry?.open_announcements] as const),
+    ).toEqual([
+      ['QXTB', 2],
+      ['QXIG', 1],
+      ['QX00', 0],
+      ['QXHB', 0],
+    ]);
+  });
+
+  it('is part of what a cursor continues', async () => {
+    const { next_cursor: cursor } = await list({ topic, parent: 'Invented Affairs', limit: 1 });
+    const second = await list({ topic, parent: ' invented AFFAIRS ', limit: 1, cursor });
+    expect(codesOf(second)).toEqual(['QXHB']);
+
+    const other = {
+      message: 'This cursor was made by a different query.',
+      data: { reason: 'invalid_cursor' },
+    };
+    expect(await failed({ topic, cursor })).toMatchObject(other);
+    expect(await failed({ topic, parent: 'DOD', cursor })).toMatchObject(other);
+    expect(
+      await failed({ topic, parent: 'Invented Affairs', filter: 'office', cursor }),
+    ).toMatchObject(other);
+    // The same words in the other input are another query.
+    expect(await failed({ topic, filter: 'Invented Affairs', cursor })).toMatchObject(other);
+  });
+
+  it.each(TOPICS.filter((one) => one !== topic))('is ignored for %s, and says so', async (one) => {
+    const { notice: usual, ...plain } = await list({ topic: one, limit: 1 });
+    // One that names nothing makes no difference, since nobody looks it up.
+    const { notice, ...data } = await list({ topic: one, limit: 1, parent: 'zebra' });
+    // The cursor is the same too. Coverage is as of now, which has moved on.
+    expect({ ...data, retrieved_at: '' }).toEqual({ ...plain, retrieved_at: '' });
+    expect(notice).toBe(
+      ['parent works only with topic agencies, so it was left out.', usual]
+        .filter((sentence) => sentence !== undefined)
+        .join(' '),
+    );
+    expect(codeLists.requests).not.toContain('agencysubelements');
+  });
+
+  it.each(['', '  ', null])('that is blank is none: %o', async (parent) => {
+    const data = await list({ topic, parent });
+    expect(data.totalCount).toBe(13);
+    expect(data).not.toHaveProperty('notice');
+  });
+
+  it('that names nothing, or several, fails with what it could be', async () => {
+    const recovery = (listReferenceTool.errors ?? []).find(
+      ({ reason }) => reason === 'unknown_agency',
+    )?.recovery;
+
+    expect(await failed({ topic, parent: 'OII' })).toMatchObject({
+      code: JsonRpcErrorCode.ValidationError,
+      message:
+        '"OII" names 2 agencies: QXIG Office of Invented Inspections (Department of Invented Affairs); ZPIG Office of Invented Inspections (Pretend Postal Board).',
+      data: {
+        reason: 'unknown_agency',
+        input: 'OII',
+        candidate_count: 2,
+        candidates: [{ code: 'QXIG' }, { code: 'ZPIG' }],
+        retryable: false,
+        recovery: { hint: recovery },
+      },
+    });
+    expect(await failed({ topic, parent: 'zebra' })).toMatchObject({
+      message: 'No agency matches "zebra".',
+      data: {
+        reason: 'unknown_agency',
+        candidates: [],
+        recovery: {
+          hint: 'Call usajobs_list_reference with topic agencies and a word from the name as filter.',
+        },
+      },
+    });
+  });
+
+  it('can be 200 characters long and no longer', async () => {
+    expect((await failed({ topic, parent: 'x'.repeat(200) })).data.reason).toBe('unknown_agency');
+    expect(await failed({ topic, parent: 'x'.repeat(201) })).toMatchObject({
+      code: JsonRpcErrorCode.InvalidParams,
+      data: { issues: [{ path: ['parent'] }] },
+    });
+  });
+
+  it('meets the same failures of USAJOBS', async () => {
+    codeLists.instead = () => silence;
+    expect(await failed({ topic, parent: 'QX' })).toMatchObject({
+      message: 'USAJOBS did not send its list of agencies in time.',
+      data: { reason: 'upstream_unavailable' },
     });
   });
 });
@@ -611,6 +940,126 @@ describe('the counts of open announcements', () => {
   });
 });
 
+describe('the order by open announcements', () => {
+  const sort = 'open_announcements';
+  const NO_LISTING =
+    'There was no recent listing to count open announcements in, so the entries are in their usual order. A call of usajobs_search_openings loads one.';
+  /** So many open announcements in each series. */
+  const inEach = (counts: Record<string, number>) =>
+    open(
+      ...Object.entries(counts).flatMap(([series, count]) =>
+        Array.from({ length: count }, () => inSeries(series)),
+      ),
+    );
+
+  it('has the most first and equals in code order, on both surfaces', async () => {
+    await hold(inEach({ '2210': 3, '0610': 1, '1360': 3, '0303': 1 }));
+
+    const result = await call({ topic: 'series', sort, limit: 5 });
+
+    const data = dataOf<Data>(result);
+    expect(data.entries.map((entry) => [entry.code, entry.open_announcements])).toEqual([
+      ['1360', 3],
+      ['2210', 3],
+      ['0303', 1],
+      ['0610', 1],
+      ['0343', 0],
+    ]);
+    expect(data).not.toHaveProperty('notice');
+    expect(plainText(result).match(/^- \*\*\d+/gm)).toEqual(
+      ['1360', '2210', '0303', '0610', '0343'].map((one) => `- **${one}`),
+    );
+  });
+
+  it.each(['Open Announcements', 'open-announcements'])('answers to %s', async (name) => {
+    await hold(inEach({ '2210': 1 }));
+    expect(codesOf(await list({ topic: 'series', sort: name, limit: 1 }))).toEqual(['2210']);
+  });
+
+  it('puts the hiring path that is not counted last', async () => {
+    await hold(open(openTo('Peace Corps & AmeriCorps Vista')));
+    const codes = codesOf(await list({ topic: 'hiring_paths', sort, limit: 1000 }));
+    expect(codes.slice(0, 2)).toEqual(['peace', 'public']);
+    expect(codes.at(-1)).toBe('custom');
+  });
+
+  it.each([1, 2, 3, 9])('is that of a single page when read %i at a time', async (limit) => {
+    await hold(inEach({ '2210': 3, '0610': 1, '1360': 3, '9940': 2 }));
+    const whole = codesOf(await list({ topic: 'series', sort, limit: 1000 }));
+    const codes: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await list({ topic: 'series', sort, limit, cursor });
+      codes.push(...codesOf(page));
+      cursor = page.next_cursor;
+    } while (cursor !== undefined && codes.length < 50);
+    expect(codes).toEqual(whole);
+  });
+
+  it('goes on from the count a cursor has after a listing with other counts', async () => {
+    await hold(inEach({ '2210': 5, '1360': 4, '0610': 3, '0303': 2 }));
+    const first = await list({ topic: 'series', sort, limit: 2 });
+    expect(codesOf(first)).toEqual(['2210', '1360']);
+
+    // The last one shown now has fewer than those that follow it.
+    vi.setSystemTime(NOON + 4 * HOUR);
+    await hold(inEach({ '2210': 5, '1360': 1, '0610': 3, '0303': 2 }));
+    const second = await list({ topic: 'series', sort, limit: 2, cursor: first.next_cursor });
+    expect(codesOf(second)).toEqual(['0610', '0303']);
+  });
+
+  it('is the usual one without a listing, and stays so when one comes in between pages', async () => {
+    const first = await list({ topic: 'series', sort, limit: 2 });
+    expect(codesOf(first)).toEqual(['0303', '0343']);
+    expect(first.notice).toBe(NO_LISTING);
+
+    await hold(inEach({ '2210': 5 }));
+    const second = await list({ topic: 'series', sort, limit: 2, cursor: first.next_cursor });
+    expect(codesOf(second)).toEqual(['0605', '0610']);
+    expect(codesOf(await list({ topic: 'series', sort, limit: 1 }))).toEqual(['2210']);
+  });
+
+  it('ends with an error when the listing is gone, since the place is lost with it', async () => {
+    await hold(inEach({ '2210': 5 }));
+    const { next_cursor: cursor } = await list({ topic: 'series', sort, limit: 1 });
+    vi.setSystemTime(NOON + 36 * HOUR);
+    expect(await failed({ topic: 'series', sort, cursor })).toMatchObject({
+      message:
+        'This cursor continues an order by open announcements, and there is no recent listing left to count them in.',
+      data: { reason: 'invalid_cursor' },
+    });
+  });
+
+  it.each(['grades', 'statuses', 'coverage'])(
+    'is the usual one for %s, and says why',
+    async (topic) => {
+      await hold(inEach({ '2210': 1 }));
+      const data = await list({ topic, sort });
+      expect(codesOf(data)).toEqual(codesOf(await list({ topic })));
+      expect(data.notice).toContain(
+        `Open announcements are not counted for ${topic}, so the entries are in their usual order.`,
+      );
+    },
+  );
+
+  it('is told from the usual one in a cursor, which is the same with it named or not', async () => {
+    await hold(inEach({ '2210': 1 }));
+    const usual = await list({ topic: 'series', limit: 1 });
+    const named = await list({ topic: 'series', sort: 'code', limit: 1 });
+    expect(named).toEqual(usual);
+    expect(await failed({ topic: 'series', sort, cursor: usual.next_cursor })).toMatchObject({
+      message: 'This cursor was made by a different query.',
+    });
+  });
+
+  it('leaves the cursors good that were made before there was a sort', async () => {
+    const cursor = Buffer.from(
+      JSON.stringify({ v: 1, q: '7571805e8e114f3f', k: null, c: '0605' }),
+    ).toString('base64url');
+    expect(codesOf(await list({ topic: 'series', limit: 1, cursor }))).toEqual(['0610']);
+  });
+});
+
 describe('coverage', () => {
   const describedBy = ({ entries }: Data, wanted: string) =>
     entries.find((entry) => entry.code === wanted)?.description;
@@ -628,7 +1077,7 @@ describe('coverage', () => {
       'The copy that usajobs_search_openings answers from, renewed about every three hours. None is loaded now. A search starts loading it, which takes a minute or more.',
     );
     expect(describedBy(data, 'history')).toBe(
-      'usajobs_search_history covers announcements opened since 2017, whatever became of them; the few from before are strays. One search reads at most 10,000, and only counts a larger scope.',
+      'usajobs_search_history covers announcements opened since 2017, whatever became of them. Announcements before 2017 are stray records. Most announcements that closed before March 2017 are missing, so counts for earlier months and for 2017 as a whole are too low; from March 2017 on they are reliable. One search reads at most 10,000, and only counts a larger scope.',
     );
     expect(describedBy(data, 'keywords')).toContain('The text of an announcement is not searched.');
   });
@@ -914,6 +1363,7 @@ describe('errors', () => {
   it('are all raised', () => {
     expect(declared.map(({ reason }) => reason).sort()).toEqual([
       'invalid_cursor',
+      'unknown_agency',
       'upstream_unavailable',
     ]);
   });
@@ -988,6 +1438,7 @@ it('advertises one flat object that needs only the topic', () => {
   expect(schema.type).toBe('object');
   expect(schema.required).toEqual(['topic']);
   expect(schema.properties?.topic).toMatchObject({ type: 'string', enum: [...TOPICS] });
+  expect(schema.properties?.parent).toMatchObject({ type: 'string', maxLength: 200 });
   expect(schema.properties?.limit).toMatchObject({ type: 'integer', minimum: 1, default: 25 });
   expect(schema.properties?.limit).not.toHaveProperty('maximum');
 });

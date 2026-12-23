@@ -11,7 +11,7 @@ import type { AnnouncementRecord } from '../../helpers/usajobs-records.js';
 
 type Fields = Partial<AnnouncementRecord>;
 
-interface Options extends Partial<Pick<SummaryOptions, 'names' | 'readOn'>> {
+interface Options extends Partial<Pick<SummaryOptions, 'limit' | 'names' | 'readOn'>> {
   from?: string;
   to?: string;
 }
@@ -19,11 +19,17 @@ interface Options extends Partial<Pick<SummaryOptions, 'names' | 'readOn'>> {
 /** Adds up these records, numbered from 1, over 2023 until the day they are read. */
 const summarize = (
   records: readonly Fields[],
-  { from = '2023-01-01', names = NAMES, readOn = '2026-12-22', to = '2026-12-22' }: Options = {},
+  {
+    from = '2023-01-01',
+    limit,
+    names = NAMES,
+    readOn = '2026-12-22',
+    to = '2026-12-22',
+  }: Options = {},
 ) =>
   summarizeHistory(
     records.map((record, index) => toAnnouncement({ usajobsControlNumber: index + 1, ...record })),
-    { dates: { openedFrom: from, openedTo: to }, names, readOn },
+    { dates: { openedFrom: from, openedTo: to }, limit, names, readOn },
   );
 
 const opened = (positionOpenDate: string, record: Fields = {}): Fields => ({
@@ -160,7 +166,7 @@ describe('the years', () => {
     expect(yearsOf(planned, { from: '2026-01-01', to: '2029-12-31' })).toEqual([2026, 2028]);
   });
 
-  it.each<[string, Required<Omit<Options, 'names'>>, number[]]>([
+  it.each<[string, Required<Omit<Options, 'limit' | 'names'>>, number[]]>([
     ['whole years', { from: '2023-01-01', to: '2025-12-31', readOn: '2026-12-22' }, []],
     ['a first year cut', { from: '2023-01-02', to: '2025-12-31', readOn: '2026-12-22' }, [2023]],
     ['a last year cut', { from: '2023-01-01', to: '2025-12-30', readOn: '2026-12-22' }, [2025]],
@@ -303,6 +309,38 @@ describe('pay', () => {
     expect(pay).toHaveLength(40);
     expect(pay[0]).toMatchObject({ year: 2023, announcements: 2 });
   });
+});
+
+describe('a limit', () => {
+  /** 45 announcements, each with an agency, a series, and a range of grades of its own. */
+  const apart = Array.from({ length: 45 }, (_, index) =>
+    opened('2025-05-05', {
+      hiringAgencyCode: `QX${String(index).padStart(2, '0')}`,
+      ...inSeries(String(1000 + index)),
+      payScale: 'GS',
+      maximumGrade: String(20 + index),
+      minimumSalary: 50_000,
+    }),
+  );
+  const counts = { pay_group_count: 45, agency_count: 45, series_count: 45 };
+
+  it.each([
+    [undefined, 40, 10],
+    [1, 1, 1],
+    [20, 20, 20],
+    [45, 45, 45],
+    [1000, 45, 45],
+  ])(
+    'of %s lists %i pay groups and %i agencies and series, and counts all',
+    (limit, groups, codes) => {
+      expect(summarize(apart, { limit })).toMatchObject({
+        pay: { length: groups },
+        agencies: { length: codes },
+        series: { length: codes },
+        ...counts,
+      });
+    },
+  );
 });
 
 describe('agencies and series', () => {

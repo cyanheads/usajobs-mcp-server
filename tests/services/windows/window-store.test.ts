@@ -236,18 +236,20 @@ describe('a window over 1,500', () => {
     ]);
   });
 
-  it('is not split by a call that only measures it', async () => {
+  it('takes one request of a call that only measures it, and keeps nothing but its total', async () => {
     archive.records = postedIn(SCOPE, 10_001);
     const reading = hold([SCOPE]);
 
     expect(await resultOf(reading.measure())).toEqual({ readAt: NOON, totals: [10_001] });
 
     expect(newPages()).toHaveLength(1);
+    expect(reading.measured).toBe(1);
+    // Its date parts take its place, and none of them has been asked for.
     expect(progressOf(reading)).toEqual({
       advanced: true,
       complete: false,
       pagesRead: 1,
-      pagesTotal: 21,
+      pagesTotal: undefined,
     });
   });
 

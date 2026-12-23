@@ -38,7 +38,9 @@ export const dataframeDescribeTool = tool('usajobs_dataframe_describe', {
       ),
     retrieved_at: z
       .string()
-      .describe('When its announcements were read from USAJOBS, or the oldest of them.'),
+      .describe(
+        'When its announcements were read from USAJOBS. If they were read at different times, the earliest.',
+      ),
     scope: appliedField.describe(
       'The filters of the search that staged it, by parameter name. The tables hold every announcement that matched.',
     ),

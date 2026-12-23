@@ -25,7 +25,7 @@ const DAY_MS = 24 * 60 * 60_000;
 const KEEP_PAST_MS = DAY_MS;
 /** For a window that was still gaining announcements when it was read. */
 const KEEP_CURRENT_MS = 60 * 60_000;
-/** For open announcements, and for pages waiting for a repeated call to go on from them. */
+/** For open announcements, and for the pages of an unfinished window, which a repeated call goes on from. */
 const KEEP_BRIEFLY_MS = 15 * 60_000;
 
 /** One scope and the dates to read it over. */
@@ -33,6 +33,13 @@ export interface WindowQuery extends ScopePair, Pick<AnnouncementQuery, 'closesF
   /** Without it the window has no beginning, and is never split. */
   openedFrom?: string;
   openedTo: string;
+}
+
+/** What a first page tells of its window. */
+interface WindowSize {
+  /** `Date.now()` when the page was requested. */
+  readonly readAt: number;
+  readonly total: number;
 }
 
 /** What is known of a window, whether its pages are being read or it was split. */
@@ -52,8 +59,11 @@ export class Window {
   turn: Promise<void> | undefined;
   /** Calls using the window. The cache keeps it while there are any. */
   users = 0;
+  readonly #client: UsajobsClient;
   #contents: WindowReader | Split;
   #lastPageAt = 0;
+  /** The size as pages told it that are no longer here. */
+  #sizeBefore: WindowSize | undefined;
   /**
    * Whether its last day was over when it was read. Judged then and not later, because a window
    * read shortly before midnight can lack what was posted after.
@@ -62,11 +72,18 @@ export class Window {
 
   constructor(client: UsajobsClient, query: WindowQuery) {
     this.query = query;
+    this.#client = client;
     this.#contents = new WindowReader(client, query);
   }
 
   get contents(): WindowContents {
     return this.#contents;
+  }
+
+  /** Undefined until its first page is in. It outlasts that page. */
+  get size(): WindowSize | undefined {
+    const { readAt, total } = this.#contents;
+    return readAt === undefined || total === undefined ? this.#sizeBefore : { readAt, total };
   }
 
   /** The date parts to read in its place, if it was split. */
@@ -82,22 +99,26 @@ export class Window {
     return reader.pagesLeft ?? Number.POSITIVE_INFINITY;
   }
 
-  /** Whether it is time to read it again. Not while a call is still reading the rest of it. */
+  /** Whether it is time to count and read it again. Not while a call is still reading the rest of it. */
   get expired(): boolean {
-    const { complete } = this.#contents;
-    if (!complete && this.users > 0) return false;
-    const isBrief = !complete || this.query.closesFrom !== undefined;
+    if (!this.#contents.complete && this.users > 0) return false;
+    const isBrief = this.query.closesFrom !== undefined;
     const keepMs = isBrief ? KEEP_BRIEFLY_MS : this.#wasPast ? KEEP_PAST_MS : KEEP_CURRENT_MS;
-    return Date.now() >= this.#lastPageAt + keepMs;
+    return this.#isIdleFor(keepMs);
   }
 
-  /** Its size and age, once its first page is in. */
-  measure(): { readAt: number; total: number } {
-    const { readAt, total } = this.#contents;
-    if (readAt === undefined || total === undefined) {
-      throw new Error('This window has not been read yet.');
-    }
-    return { readAt, total };
+  #isIdleFor(ms: number): boolean {
+    return Date.now() >= this.#lastPageAt + ms;
+  }
+
+  /**
+   * Lets go of the pages of an unfinished window that no call came back for in time. The size
+   * stays, because a count is good for as long as the announcements of a finished window are.
+   */
+  dropStalePages(): void {
+    if (this.#contents.complete || this.users > 0 || !this.#isIdleFor(KEEP_BRIEFLY_MS)) return;
+    this.#sizeBefore = this.size;
+    this.#contents = new WindowReader(this.#client, this.query);
   }
 
   /** Reads the next page. Only when no other call has the turn. */
@@ -106,9 +127,12 @@ export class Window {
     if (!(reader instanceof WindowReader)) return;
     const { promise, resolve } = Promise.withResolvers<void>();
     this.turn = promise;
-    if (reader.pages === 0) this.#wasPast = this.query.openedTo < todayEastern();
+    const isFirst = reader.pages === 0;
+    const isPast = this.query.openedTo < todayEastern();
     try {
       await reader.readPage(options);
+      // Only now, because the size from before stays if the page fails, and with it its age.
+      if (isFirst) this.#wasPast = isPast;
       this.arrivals += 1;
       this.#lastPageAt = Date.now();
     } finally {
@@ -118,18 +142,19 @@ export class Window {
   }
 
   /**
-   * Replaces a large window with date parts if only its first page has been read. Past that,
-   * going on costs less than starting over. A single day stays whole, however large.
+   * Replaces a large window with date parts, unless more than its first page has been read. Past
+   * that, going on costs less than starting over. A single day stays whole, however large.
    */
   splitIfLarge(): void {
-    const { complete, pages, readAt, total } = this.#contents;
+    const { size } = this;
+    const { complete, pages } = this.#contents;
     const { openedFrom, openedTo } = this.query;
-    if (complete || pages !== 1 || this.turn || readAt === undefined || total === undefined) return;
-    if (total <= SPLIT_ABOVE_ROWS || openedFrom === undefined || openedFrom === openedTo) return;
+    if (complete || pages > 1 || this.turn || size === undefined) return;
+    if (size.total <= SPLIT_ABOVE_ROWS || openedFrom === undefined || openedFrom === openedTo)
+      return;
     this.#contents = {
+      ...size,
       parts: datesInParts(openedFrom, openedTo).map((dates) => ({ ...this.query, ...dates })),
-      readAt,
-      total,
       // The first page did its work by giving the total. The parts bring its rows again.
       complete: true,
       pages,
@@ -153,6 +178,7 @@ export class WindowCache {
   hold(query: WindowQuery): Window {
     const key = windowKey(query);
     const kept = this.#windows.get(key);
+    kept?.dropStalePages();
     const window = kept && !kept.expired ? kept : new Window(this.#client, query);
     this.#windows.delete(key);
     this.#windows.set(key, window);
@@ -169,8 +195,12 @@ export class WindowCache {
   trim(): void {
     let rows = 0;
     for (const [key, window] of this.#windows) {
-      if (window.users === 0 && window.expired) this.#windows.delete(key);
-      else rows += weigh(window);
+      if (window.users === 0 && window.expired) {
+        this.#windows.delete(key);
+        continue;
+      }
+      window.dropStalePages();
+      rows += weigh(window);
     }
     for (const [key, window] of this.#windows) {
       if (rows <= MAX_ROWS) return;

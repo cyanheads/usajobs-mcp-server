@@ -5,21 +5,21 @@
  */
 
 import type { ToolGates } from '../config/server-config.js';
+import { MAX_HISTORY_ANNOUNCEMENTS } from '../services/history/history-plan.js';
 
 const SUBJECT =
-  'USAJOBS lists US federal civilian jobs. Each announcement names the groups it accepts, and an application from outside them is rejected unread.';
+  'USAJOBS lists US federal civilian jobs. Each announcement names the groups it accepts, and agencies reject applications from anyone else.';
 
 const SEARCH_OPENINGS =
-  "Start with usajobs_search_openings: without hiring_paths it returns jobs open to the public; hiring_paths (vet, fed-competitive, mspouse and others) and current_agency add jobs limited to the applicant's groups, and limited_to_others counts what was left out. keywords match titles, series names, and organizations, not announcement text, so pass a four-digit series to cover an occupation.";
+  "Start with usajobs_search_openings: without hiring_paths it returns jobs open to the public; hiring_paths (vet, fed-competitive, mspouse and others) and current_agency add jobs limited to the applicant's groups, and limited_to_others counts what was left out. keywords match titles, series names, and organizations, not announcement text, so pass a four-digit series to cover an occupation, or a group such as 0800 for a whole field.";
 
 const OPENINGS_COPY =
-  'Openings come from a copy refreshed about every three hours and dated by as_of. Without a recent copy the full listing takes a minute or more to load: name series or agencies to get an answer meanwhile, or call again on snapshot_loading.';
+  'Openings come from a copy refreshed about every three hours and dated by as_of. Without a recent copy the full listing takes a minute or more to load: name single series or agencies to get an answer meanwhile, or call again on snapshot_loading.';
 
 const GET_ANNOUNCEMENT =
-  'Open one job with usajobs_get_announcement, using control_number from any row, an announcement number, or a usajobs.gov link; read its agency clarification before saying who can apply, and leave the judgment of whether someone qualifies to the agency.';
+  'Open one job with usajobs_get_announcement, using control_number from any row, an announcement number, or a usajobs.gov link; read its agency clarification and qualifications before saying who can apply, and leave the judgment of whether someone qualifies to the agency.';
 
-const SEARCH_HISTORY =
-  'usajobs_search_history covers announcements opened since 2017 by series, agency, or both: counts a year, cancellations, advertised pay. One announcement can cover many positions and statuses are often never finalized, so canceled counts are a floor and hires cannot be counted.';
+const SEARCH_HISTORY = `usajobs_search_history covers announcements opened since 2017, by series, agency, or both, or for the whole government: counts a year, cancellations, advertised pay. Where there are more than ${MAX_HISTORY_ANNOUNCEMENTS.toLocaleString('en-US')}, it only counts them. One announcement can cover many positions and statuses are often never finalized, so canceled counts are a floor and hires cannot be counted.`;
 
 const HISTORY_PACE =
   'USAJOBS is slow at times, so a large history search can take two or three calls; on history_incomplete, repeat the same call.';

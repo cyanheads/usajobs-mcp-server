@@ -12,6 +12,8 @@ import {
   CLEARANCES,
   FILTERS,
   type FilterQuery,
+  SERVICE_TYPES,
+  TRAVEL_MAXIMUMS,
   toAgencyTarget,
   toArchiveScope,
   WORK_SCHEDULES,
@@ -67,6 +69,15 @@ describe('series', () => {
     ['any of those asked for', ['1360'], ['2210', '1360'], 'pass'],
     ['none of them', ['1360'], ['2210', '0303'], 'fail'],
     ['one it lists none beside', [], ['1360'], 'fail'],
+    // A code that ends in 00 is a group, and no series has one.
+    ['the group of its only one', ['2210'], ['2200'], 'pass'],
+    ['the group of its second one', ['0303', '0610'], ['0600'], 'pass'],
+    ['a group among those asked for', ['0610'], ['2210', '0600'], 'pass'],
+    ['a series beside a group', ['1360'], ['0600', '1360'], 'pass'],
+    ['another group', ['0610'], ['6000', '0100', '1600'], 'fail'],
+    ['a group it lists none beside', [], ['2200'], 'fail'],
+    ['the group of the lowest codes', ['0018'], ['0000'], 'pass'],
+    ['a code that ends in one zero', ['2211'], ['2210'], 'fail'],
   ])('matches %s', (_, listed, series, outcome) => {
     expect(judge({ series }, inSeries(...listed))).toBe(outcome);
   });
@@ -141,6 +152,75 @@ describe('labels', () => {
       test?.(toAnnouncement({ appointmentType })),
     );
     expect(outcomes).toEqual(['pass', 'fail', 'pass', 'pass', 'fail']);
+  });
+});
+
+describe('travel', () => {
+  /** As announcements print them, from the least to the most, each with what it is as a maximum. */
+  const levels = [
+    ['Not required', 'not-required'],
+    ['Occasional travel', 'occasional'],
+    ['25% or less', '25'],
+    ['50% or less', '50'],
+    ['75% or less', '75'],
+    ['76% or greater', undefined],
+  ] as const;
+
+  it.each(levels)('"%s" is let through by itself and any higher maximum', (travelRequirement) => {
+    const own = levels.findIndex(([label]) => label === travelRequirement);
+    const outcomes = TRAVEL_MAXIMUMS.map((travel_max) =>
+      judge({ travel_max }, { travelRequirement }),
+    );
+    expect(outcomes).toEqual(
+      levels.slice(0, -1).map((_, maximum) => (own <= maximum ? 'pass' : 'fail')),
+    );
+  });
+
+  it('has a maximum for every level but the highest, which leaves nothing out', () => {
+    expect([...TRAVEL_MAXIMUMS, undefined]).toEqual(levels.map(([, value]) => value));
+  });
+
+  it.each([
+    ['is absent', null],
+    ['is blank', ' '],
+    // A retired label of the code list. It overlaps two of the levels in use.
+    ['is no level in use', '50% or greater'],
+    ['is no level in use', '10% or less'],
+  ])("can't be compared when it %s: %j", (_, travelRequirement) => {
+    for (const travel_max of TRAVEL_MAXIMUMS) {
+      expect(judge({ travel_max }, { travelRequirement }), travel_max).toBe('unknown');
+    }
+  });
+});
+
+describe('supervisory status', () => {
+  it.each([
+    [true, 'Y', 'pass'],
+    [true, 'N', 'fail'],
+    [true, null, 'unknown'],
+    [false, 'Y', 'fail'],
+    [false, 'N', 'pass'],
+    [false, null, 'unknown'],
+  ])('%s against %j: %s', (supervisory, supervisoryStatus, outcome) => {
+    expect(judge({ supervisory }, { supervisoryStatus })).toBe(outcome);
+  });
+});
+
+describe('service types', () => {
+  it.each([
+    ['Competitive', 'competitive'],
+    ['Excepted', 'excepted'],
+    ['Senior Executive', 'senior-executive'],
+  ] as const)('"%s" is %s and nothing else', (serviceType, value) => {
+    const others = SERVICE_TYPES.filter((type) => type !== value);
+    expect(judge({ service_types: [value] }, { serviceType })).toBe('pass');
+    expect(judge({ service_types: others }, { serviceType })).toBe('fail');
+  });
+
+  it("can't be compared when none is published, and one of another name is none of them", () => {
+    const every = { service_types: [...SERVICE_TYPES] };
+    expect(judge(every, { serviceType: null })).toBe('unknown');
+    expect(judge(every, { serviceType: 'Lunar' })).toBe('fail');
   });
 });
 

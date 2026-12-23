@@ -133,7 +133,6 @@ const outputSchema = z.object({
   candidate_count: z.int().optional().describe('How many postings the number covers in all.'),
   announcement: recordRowSchema
     .extend({
-      travel: z.string().optional().describe('How much travel the job asks for, as published.'),
       expire_date: z.iso
         .date()
         .optional()
@@ -261,7 +260,6 @@ export const getAnnouncementTool = tool('usajobs_get_announcement', {
       announcement: {
         ...row,
         open_now: isOpenOn(announcement, todayEastern()),
-        travel: announcement.travel,
         expire_date: announcement.expireDate,
       },
       eligibility: toEligibility(announcement, outcome),
@@ -310,8 +308,8 @@ function render(output: Output): string {
   if (candidate_count !== undefined) parts.push(`**Postings:** ${candidate_count}`);
   if (candidates) parts.push(...candidates.map(renderCandidate));
   if (announcement) {
-    const { expire_date, travel, ...row } = announcement;
-    const rest = renderFacts({ Travel: travel, 'Expire date': expire_date });
+    const { expire_date, ...row } = announcement;
+    const rest = renderFacts({ 'Expire date': expire_date });
     parts.push([renderAnnouncementRow(row), rest].filter((line) => line !== undefined).join('\n'));
   }
   if (eligibility) parts.push(...renderEligibility(eligibility));

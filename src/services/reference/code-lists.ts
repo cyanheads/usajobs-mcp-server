@@ -37,7 +37,11 @@ const UPSTREAM_NAMES = {
 export interface CodeEntry {
   /** As USAJOBS lists it, or without one there, from {@link AGENCY_ACRONYMS}. */
   readonly acronym?: string;
-  /** False for a retired code. Old announcements carry those, and now and then a new one does. */
+  /**
+   * False for a retired code. Most of those have no announcements, because USAJOBS files the old
+   * ones under the code that came after. A few have some of their own, and four departments (`CI`,
+   * `RH`, `SM`, `TB`) have only a retired code and are in use.
+   */
   readonly active: boolean;
   readonly code: string;
   readonly label: string;

@@ -10,7 +10,10 @@ import type { ToolGates } from '../../../config/server-config.js';
 import {
   APPOINTMENT_TYPES,
   CLEARANCES,
+  SERVICE_TYPES,
   SHORTENED_CLEARANCES,
+  TRAVEL_LEVELS,
+  TRAVEL_MAXIMUMS,
   WORK_SCHEDULES,
 } from '../../../services/announcements/filters.js';
 import { SORT_ORDERS } from '../../../services/announcements/row-order.js';
@@ -65,7 +68,9 @@ import {
 import {
   byParameter,
   explainFiledApart,
+  explainRetired,
   type FilterCodes,
+  isFiledIn,
   resolveFilterCodes,
   typedGrades,
 } from '../shared/filter-codes.js';
@@ -73,6 +78,7 @@ import { filterFields, MAX_NAME_LENGTH } from '../shared/filter-fields.js';
 import {
   blankAsUnset,
   choiceOrDefault,
+  choiceOrUnset,
   choicesOrUnset,
   wordsOrUnset,
 } from '../shared/input-edges.js';
@@ -101,7 +107,7 @@ const filtersSchema = z.object({
     [...HIRING_PATH_ALIASES, ...HIRING_PATHS.map(({ code }) => [code, code] as const)],
     REFUSED_PATHS,
   ).describe(
-    `The groups the applicant belongs to. Jobs open to the public match too, unless targeted_only is set. With neither this nor current_agency, only those match. ${SEARCHABLE_PATHS.map(({ code, label }) => `${code} = ${label}`).join('; ')}; ${ANY_PATH} = every group, jobs internal to any agency included. For jobs internal to the applicant's own agency (${INTERNAL_PATH} in open_to), use current_agency instead.`,
+    `The groups the applicant belongs to. Jobs open to the public match too, unless targeted_only is set. With neither this nor current_agency, only jobs open to the public match. ${SEARCHABLE_PATHS.map(({ code, label }) => `${code} = ${label}`).join('; ')}; ${ANY_PATH} = every group, jobs internal to any agency included. For jobs internal to the applicant's own agency (${INTERNAL_PATH} in open_to), use current_agency instead.`,
   ),
   current_agency: blankAsUnset(z.string().max(MAX_NAME_LENGTH)).describe(
     'The agency the applicant works for now: code, acronym, or name. Adds the jobs open only to its own employees. A department covers all of its agencies.',
@@ -116,9 +122,7 @@ const filtersSchema = z.object({
   series: filterFields.series,
   agencies: filterFields.agencies,
   states: filterFields.states,
-  city: wordsOrUnset(z.string().max(MAX_NAME_LENGTH)).describe(
-    'A city, alone or with its state or country, such as "San Diego" or "Tokyo, Japan".',
-  ),
+  city: filterFields.city,
   country: wordsOrUnset(z.string().max(MAX_NAME_LENGTH)).describe(
     'A country, by name or two-letter code. Leave it out for jobs in the US and abroad.',
   ),
@@ -139,13 +143,35 @@ const filtersSchema = z.object({
       'US dollars a year that the top of the advertised range must reach. Hourly pay is converted to a year.',
     ),
   appointment_types: choicesOrUnset(APPOINTMENT_TYPES).describe(
-    'How long or on what terms the job lasts. A job with any of them matches.',
+    'How long or on what terms the job lasts. A job with any of them matches. Whether telework is allowed is only in the announcement text; telework here is a type of appointment that hardly any job has.',
   ),
   work_schedules: choicesOrUnset(WORK_SCHEDULES).describe(
     'How the working hours are arranged. A job with any of them matches.',
   ),
   clearances: choicesOrUnset(CLEARANCES, SHORTENED_CLEARANCES).describe(
     `Security clearance the job requires; a job with any of them matches. ${SHORTENED_CLEARANCES.map(([label, value]) => `${value} = ${label}`).join('; ')}.`,
+  ),
+  supervisory: z
+    .boolean()
+    .optional()
+    .describe(
+      "true: only jobs that supervise others. false: only jobs that don't. Leave it out for both.",
+    ),
+  travel_max: choiceOrUnset(TRAVEL_MAXIMUMS, [
+    ...TRAVEL_LEVELS,
+    ['none', 'not-required'],
+    ['no travel', 'not-required'],
+    ['0', 'not-required'],
+  ]).describe(
+    'The most travel the job may ask for. From the least to the most: not-required, occasional, then 25, 50, and 75 percent of the time. A value covers those before it, so 25 includes occasional travel. Leave it out for any amount.',
+  ),
+  service_types: choicesOrUnset(SERVICE_TYPES, [
+    ['competitive service', 'competitive'],
+    ['excepted service', 'excepted'],
+    ['senior executive service', 'senior-executive'],
+    ['SES', 'senior-executive'],
+  ]).describe(
+    'The service the job itself is in, not the one the applicant works in now, which goes in hiring_paths. A job in any of them matches.',
   ),
   opened_since: blankAsUnset(z.iso.date()).describe(
     'Only jobs posted on this day or later, YYYY-MM-DD.',
@@ -191,10 +217,16 @@ const outputSchema = z.object({
         .optional()
         .describe('Has no grade to compare, or is in another pay plan when none was asked for.'),
       salary: z.int().optional().describe('Pays by something other than the year or the hour.'),
+      supervisory: z.int().optional().describe('Does not say whether the job supervises others.'),
+      travel: z
+        .int()
+        .optional()
+        .describe('Gives no amount of travel that travel_max can be compared with.'),
+      service_type: z.int().optional().describe('Does not say which service the job is in.'),
     })
     .optional()
     .describe(
-      'Announcements left out because a filter could not judge them, counted by what was missing. They may fit. One can count under two.',
+      'Announcements left out because a filter could not judge them, counted by what was missing. They may fit. One can count under several.',
     ),
   related_series: z
     .array(
@@ -248,7 +280,7 @@ export function buildSearchOpeningsTool({ clampLimits }: Pick<ToolGates, 'clampL
         code: JsonRpcErrorCode.ServiceUnavailable,
         when: 'No recent listing of open announcements is at hand, and reading it, or the series and agencies asked for, takes longer than this call has.',
         recovery:
-          'Add series or agencies to get an answer without the full listing, or repeat this call after the wait given; the listing takes a minute or more to load and keeps loading meanwhile.',
+          'Add single series or agencies to get an answer without the full listing, or repeat this call after the wait given; the listing takes a minute or more to load and keeps loading meanwhile.',
         retryable: true,
       },
       {
@@ -376,6 +408,7 @@ export function buildSearchOpeningsTool({ clampLimits }: Pick<ToolGates, 'clampL
         ...(lacksNames ? [KEYWORDS_WITHOUT_NAMES] : []),
         ...explainSource(source, query),
         ...explainFiledApart(codes),
+        ...(after ? [] : explainRetired(codes, isFiledIn(source.openings.rows))),
         ...explainGraduates(filters.hiring_paths ?? []),
       ];
       if (notices.length > 0) ctx.enrich.notice(notices.join(' '));

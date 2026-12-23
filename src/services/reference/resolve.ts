@@ -10,8 +10,10 @@
 
 import { rank } from '../announcements/rank.js';
 import { matchesEveryWord, toWords } from '../announcements/word-match.js';
+import { isUmbrella } from '../windows/scope-pairs.js';
 import { type CodeEntry, type CodeList, findAgency } from './code-lists.js';
 import { type Names, withoutPrefix } from './name-index.js';
+import { isGradeText, seriesByCode, seriesCodedIn } from './series-codes.js';
 import { US_STATES, type UsState } from './us-states.js';
 
 const MAX_CANDIDATES = 10;
@@ -44,6 +46,8 @@ export interface CodeMiss {
   /** The first ten. */
   candidates: Candidate[];
   input: string;
+  /** Present when the input is a grade in place of a series. Then there are no candidates. */
+  isGrade?: true;
   kind: CodeKind;
   resolved: false;
   /** How many candidates there are in all. */
@@ -119,35 +123,65 @@ function membersOf({ code }: CodeEntry, { entries }: CodeList): CodeEntry[] {
   return entries.filter(({ active, parent }) => active && parent === code);
 }
 
-/** The occupational series with this number, with or without its leading zeros, or exact name. */
+/** Where the announcements of a retired agency may be filed today. */
+export type AgencyLead =
+  /** An active agency with the same name. */
+  | { readonly successor: CodeEntry }
+  /** The department it belonged to, which has active agencies. */
+  | { readonly department: CodeEntry };
+
+/**
+ * What the list has to say of a retired agency. It links no code to the one that came after, so
+ * without an active agency of the same name there is only the department. A group such as `OT` is
+ * no lead: its members have nothing in common.
+ */
+export function leadFrom(retired: CodeEntry, agencies: CodeList): AgencyLead | undefined {
+  const successor = agencyNamed(retired.label, agencies);
+  if (successor?.active) return { successor };
+  const { parent } = retired;
+  const department = parent === undefined ? undefined : agencies.byCode.get(parent);
+  return department && !isUmbrella(department.code) && membersOf(department, agencies).length > 0
+    ? { department }
+    : undefined;
+}
+
+/**
+ * The occupational series with this code, in any form {@link seriesByCode} reads, or exact name.
+ * The code of a group gives an entry too, which stands for every series in it.
+ */
 export function seriesNamed(input: string, series: CodeList): CodeEntry | undefined {
   return findHead(allSeriesNamed(input, series));
 }
 
 function allSeriesNamed(input: string, series: CodeList): readonly CodeEntry[] {
-  const words = toWords(input);
-  const number = input.trim();
-  const coded = /^\d{1,4}$/.test(number)
-    ? series.byCode.get(number.padStart(4, '0'))
-    : findByCodeAndName(words, series);
-  return coded ? [coded] : findHolders(series, ({ names }) => names.get(words.join(' ')));
+  const coded = seriesByCode(input, series);
+  const name = toWords(input).join(' ');
+  return coded ? [coded] : findHolders(series, ({ names }) => names.get(name));
 }
 
-/** Finds an occupational series as {@link seriesNamed} does. */
+/**
+ * Finds an occupational series as {@link seriesNamed} does. For a grade nothing is offered: the
+ * series that titles with "GS" and "12" lead to have nothing to do with what was meant.
+ */
 export function resolveSeries(
   input: string,
   series: CodeList,
   fromTitles?: SeriesFromTitles,
 ): Resolution<CodeEntry> {
-  return settle('series', input, allSeriesNamed(input, series), () => {
-    const words = toWords(input);
+  const words = toWords(input);
+  const holders = allSeriesNamed(input, series);
+  if (holders.length === 0 && isGradeText(words)) {
+    return { ...toMiss('series', input, [], { ambiguous: false }), isGrade: true };
+  }
+  return settle('series', input, holders, () => {
     const titled = (fromTitles?.(words) ?? []).flatMap((code) => {
       const used = series.byCode.get(code);
       return used?.active ? [used] : [];
     });
-    // Titles go first because names mislead: every series named for cybersecurity belongs to
-    // one department, and nearly all cybersecurity jobs are in 2210.
-    return [...new Set([...titled, ...findClosest(words, series.entries)])];
+    // Titles go before names because names mislead: every series named for cybersecurity belongs
+    // to one department, and nearly all cybersecurity jobs are in 2210.
+    const related = [...titled, ...findClosest(words, series.entries)];
+    return [...new Set([...seriesCodedIn(words, series), ...related])];
   });
 }
 

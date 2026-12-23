@@ -84,6 +84,22 @@ describe('windows', () => {
     expect(progressOf(reading)).toMatchObject({ complete: true, pagesRead: 20 });
   });
 
+  it('that were only counted take no room, whatever their number', async () => {
+    archive.records = [
+      ...fill({ A: 10_000, B: 10_000 }),
+      ...postedIn({ ...SCOPE, series: '0201' }, 1501, { first: 50_001 }),
+    ];
+    await use('AB');
+
+    // Their first pages together have more rows than there is room for beside those two.
+    for (let day = 10; day < 32; day++) {
+      using counted = hold([{ ...SCOPE, series: '0201', openedTo: `2027-01-${day}` }]);
+      await resultOf(counted.measure());
+    }
+
+    expect(await goneFrom('AB')).toBe('');
+  });
+
   it('make room for a call that is still reading, which loses nothing', async () => {
     const large = { ...SCOPE, openedTo: '2026-12-21', series: '0201' };
     archive.records = [

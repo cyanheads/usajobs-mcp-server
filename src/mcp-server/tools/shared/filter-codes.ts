@@ -17,9 +17,12 @@ import { seriesFromTitles } from '../../../services/openings/listing.js';
 import { getOpeningsSnapshot } from '../../../services/openings/openings-snapshot.js';
 import { type CodeEntry, getCodeLists } from '../../../services/reference/code-lists.js';
 import {
+  type AgencyLead,
   agencyNamed,
   type CodeKind,
+  type CodeMiss,
   describeMiss,
+  leadFrom,
   payPlanNamed,
   type Resolution,
   resolveAgency,
@@ -29,6 +32,7 @@ import {
   seriesNamed,
   stateNamed,
 } from '../../../services/reference/resolve.js';
+import { groupOf } from '../../../services/reference/series-codes.js';
 import type { UsState } from '../../../services/reference/us-states.js';
 import type { Deadline } from '../../../services/usajobs/deadline.js';
 import { isUmbrella } from '../../../services/windows/scope-pairs.js';
@@ -47,6 +51,8 @@ export interface CodeInputs {
 }
 
 export interface ResolvedAgency extends CodeEntry {
+  /** Where else to look for the announcements of a retired agency, if the list says. */
+  readonly lead?: AgencyLead | undefined;
   /** What the agency covers among announcements. */
   readonly target: AgencyTarget;
 }
@@ -60,6 +66,7 @@ export interface FilterCodes {
   readonly gradeMin?: string | undefined;
   /** The plan the caller named, in `pay_plan` or in front of a grade. GS comes without its name. */
   readonly payPlan?: { readonly code: string; readonly label?: string } | undefined;
+  /** A group is among them as one entry. */
   readonly series?: readonly CodeEntry[] | undefined;
   readonly states?: readonly UsState[] | undefined;
 }
@@ -81,6 +88,10 @@ const HINTS_WITHOUT_CANDIDATES: Partial<Record<CodeKind, string>> = {
   'pay plan':
     'Call usajobs_list_reference with topic pay_plans to find the code; without a pay plan, grades are compared in GS.',
 };
+
+/** What to do about a grade sent as a series. */
+const GRADE_HINT =
+  'A grade goes in grade_min and grade_max, not in series. To find a series, call usajobs_list_reference with topic series and a word from the occupation as filter.';
 
 /** What a tool that calls {@link resolveFilterCodes} declares, beside `upstream_unavailable`. */
 export type FilterCodeReason =
@@ -184,6 +195,7 @@ async function resolveAgencies(
   };
   const withTarget = (entry: CodeEntry): ResolvedAgency => ({
     ...entry,
+    ...(!entry.active && { lead: leadFrom(entry, list) }),
     target: toAgencyTarget(entry, list),
   });
   return {
@@ -276,14 +288,38 @@ function find<T>(value: string, lookup: Lookup<T>): T {
 /** The entry, or the tool's error for a miss. */
 function settle<T>(resolution: Resolution<T>, { fail }: FilterCodeOptions): T {
   if (resolution.resolved) return resolution.entry;
-  const { candidates, input, kind, total } = resolution;
-  const hint = candidates.length === 0 ? HINTS_WITHOUT_CANDIDATES[kind] : undefined;
-  throw fail(MISS_REASONS[kind], describeMiss(resolution), {
-    input,
-    candidates,
-    candidate_count: total,
-    ...(hint !== undefined && { recovery: { hint } }),
-  });
+  throw fail(MISS_REASONS[resolution.kind], ...missDetails(resolution));
+}
+
+/** The message and data of the error for a miss. */
+function missDetails(miss: CodeMiss): [message: string, data: Record<string, unknown>] {
+  const { candidates, input, isGrade, kind, total } = miss;
+  const withoutCandidates = isGrade ? GRADE_HINT : HINTS_WITHOUT_CANDIDATES[kind];
+  const hint = candidates.length === 0 ? withoutCandidates : undefined;
+  return [
+    describeMiss(miss),
+    {
+      input,
+      candidates,
+      candidate_count: total,
+      ...(hint !== undefined && { recovery: { hint } }),
+    },
+  ];
+}
+
+/**
+ * The agency, department, or group that a value names, for a tool that takes just the one.
+ *
+ * @throws {McpError} `unknown_agency` as a value of `agencies` does, or `upstream_unavailable`
+ * when the list has never loaded and can't be now.
+ */
+export async function resolveOneAgency(
+  typed: string,
+  { deadline, fail }: { readonly deadline: Deadline; readonly fail: TypedFail<'unknown_agency'> },
+): Promise<CodeEntry> {
+  const resolution = resolveAgency(typed, await getCodeLists().read('agencies', deadline));
+  if (resolution.resolved) return resolution.entry;
+  throw fail(MISS_REASONS.agency, ...missDetails(resolution));
 }
 
 /**
@@ -392,4 +428,87 @@ function describeApart(
   return apart.length > 1
     ? `${names} are filed as separate ${PLURAL[kind]}`
     : `${names} is filed as a separate ${kind}`;
+}
+
+/** An `isFound` for {@link explainRetired}, from announcements or counts at hand. */
+export function isFiledIn(
+  records: readonly { readonly departmentCode?: string | undefined }[],
+): (departmentCode: string) => boolean {
+  return (code) => records.some(({ departmentCode }) => departmentCode === code);
+}
+
+/**
+ * Says which codes of the call are retired and where to look besides. USAJOBS files most old
+ * announcements under the code that came after, so a retired one finds few or none. A retired
+ * series beside its own group is left out, since the group most likely has the one that came after.
+ *
+ * @param isFound - Whether an announcement was found in the department with this code. A few
+ * departments, such as `RH`, are in use and have only a retired code. They are named when nothing
+ * was found in them.
+ */
+export function explainRetired(
+  { agencies = [], currentAgency, series = [] }: FilterCodes,
+  isFound: (departmentCode: string) => boolean,
+): string[] {
+  /** The retired ones for which there is more to look at. */
+  const withMore = (searched: readonly ResolvedAgency[]) =>
+    searched.filter(
+      (agency) =>
+        !agency.active &&
+        !('departmentCode' in agency.target && isFound(agency.target.departmentCode)) &&
+        !isLeadSearched(agency, searched),
+    );
+  const named = new Set(series.map(({ code }) => code));
+  const retiredSeries = series.filter(({ active, code }) => !active && !named.has(groupOf(code)));
+  return [
+    ...describeRetired(withMore(agencies), 'agencies'),
+    ...describeRetired(withMore(currentAgency ? [currentAgency] : []), 'current_agency'),
+    ...describeRetired(retiredSeries, 'series'),
+  ];
+}
+
+/** Whether the agencies searched already include what a retired one would be told to look at. */
+function isLeadSearched(retired: ResolvedAgency, searched: readonly ResolvedAgency[]): boolean {
+  const { lead } = retired;
+  if (lead && 'successor' in lead) return searched.some((one) => covers(one, lead.successor));
+  return searched.some((one) => one !== retired && covers(one, lead?.department ?? retired));
+}
+
+/** Whether a search for one agency also finds what is filed under another. */
+function covers({ code, target }: ResolvedAgency, other: CodeEntry): boolean {
+  if ('departmentCode' in target) return other.code.startsWith(target.departmentCode);
+  return other.code === code || ('departmentName' in target && other.parent === code);
+}
+
+type RetiredCode = Pick<ResolvedAgency, 'code' | 'label' | 'lead'>;
+
+/** The parameters that {@link explainRetired} speaks of. */
+type RetiredIn = 'agencies' | 'current_agency' | 'series';
+
+/** One sentence or two for all the codes that the same advice is for. */
+function describeRetired(retired: readonly RetiredCode[], parameter: RetiredIn): string[] {
+  const byAdvice = Map.groupBy(retired, ({ lead }) => adviseOnRetired(lead, parameter));
+  return [...byAdvice].map(([advice, entries]) => {
+    const isMany = entries.length > 1;
+    const state = isMany ? 'are retired codes' : 'is a retired code';
+    // A successor has the same name, and the advice says it.
+    if (entries.some(({ lead }) => lead && 'successor' in lead)) {
+      return `${LIST.format(entries.map(({ code }) => code))} ${state}. ${advice}`;
+    }
+    const names = LIST.format(entries.map(({ code, label }) => `${code} (${label})`));
+    const filed = parameter === 'current_agency' ? 'internal jobs' : 'announcements';
+    return `${names} ${state}, so ${isMany ? 'their' : 'its'} ${filed} may be filed under ${isMany ? 'newer ones' : 'a newer one'}. ${advice}`;
+  });
+}
+
+function adviseOnRetired(lead: AgencyLead | undefined, parameter: RetiredIn): string {
+  const isEmployer = parameter === 'current_agency';
+  if (lead && 'successor' in lead) {
+    const { code, label } = lead.successor;
+    return `${label} now has the code ${code}; ${isEmployer ? 'pass that as current_agency' : 'search that as well'}.`;
+  }
+  const lookUp = lead
+    ? `usajobs_list_reference with topic agencies and parent ${lead.department.code} lists the current agencies of the ${lead.department.label}`
+    : `usajobs_list_reference with topic ${parameter === 'series' ? 'series' : 'agencies'} and a word from the name as filter searches the current codes`;
+  return `${lookUp}${isEmployer ? '; pass the current code as current_agency' : ''}.`;
 }

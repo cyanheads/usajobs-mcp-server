@@ -19,8 +19,8 @@ import {
 } from './filters.js';
 import { rank } from './rank.js';
 
-/** How many parameters {@link describeRelaxations} names. */
-const MAX_NAMED = 3;
+/** How many counts one sentence has. */
+export const MAX_NAMED = 3;
 
 /** How many pay plans {@link explainDefaultPlan} names. */
 const MAX_PLANS = 5;
@@ -37,9 +37,10 @@ export interface FilteredRows {
   readonly unjudged: ReadonlyMap<Subject, readonly Announcement[]>;
 }
 
-/** How many announcements would pass if one parameter were dropped. */
+/** How many announcements would pass if one parameter were dropped, or one of several keywords. */
 export interface Relaxation {
   readonly count: number;
+  /** A parameter by its name, or a keyword in quotes. */
   readonly param: string;
 }
 
@@ -101,7 +102,9 @@ export function countWithoutEach(
   names: CodeNames,
   isWanted: (row: Announcement) => boolean = () => true,
 ): Relaxation[] {
-  const isSet = (param: FilterParam) => query[param] !== undefined && query[param] !== false;
+  // `remote: false` asks for nothing, while `supervisory: false` leaves jobs out.
+  const isSet = (param: FilterParam) =>
+    param === 'remote' ? query.remote === true : query[param] !== undefined;
   return [...nearMisses].flatMap(([filter, rows]) => {
     const wanted = rows.filter(isWanted);
     return filter.params.filter(isSet).map((param) => {
@@ -119,9 +122,18 @@ export function describeRelaxations(relaxations: readonly Relaxation[]): string 
     .sort((a, b) => b.count - a.count)
     .slice(0, MAX_NAMED);
   if (!first) return;
-  const verb = first.count === 1 ? 'matches' : 'match';
   const rest = others.map(({ count, param }) => `; without ${param}, ${count}`).join('');
-  return `Without ${first.param}, ${first.count} ${verb}${rest}.`;
+  return `Without ${first.param}, ${matching(first.count)}${rest}.`;
+}
+
+/** `1 matches`, `14 match`. */
+export function matching(count: number): string {
+  return `${count} ${count === 1 ? 'matches' : 'match'}`;
+}
+
+/** What was tried one at a time, for the sentence that says that none of it helps. */
+export function kindsOf(relaxations: readonly Relaxation[]): 'filter' | 'filter or keyword' {
+  return relaxations.some(({ param }) => param.startsWith('"')) ? 'filter or keyword' : 'filter';
 }
 
 /**

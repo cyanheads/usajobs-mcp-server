@@ -4,11 +4,13 @@
  * @module services/openings/search-notices
  */
 
-import type { Announcement } from '../announcements/announcement.js';
-import { describeRelaxations, type Relaxation } from '../announcements/filter-rows.js';
+import { type Announcement, isPlaceNegotiable, isRemote } from '../announcements/announcement.js';
+import { describeRelaxations, kindsOf } from '../announcements/filter-rows.js';
 import type { FilterQuery } from '../announcements/filters.js';
+import type { WaysOut } from '../announcements/keyword-advice.js';
 import { countryKey } from '../announcements/place-filter.js';
 import { stateNamed } from '../reference/resolve.js';
+import { isSeriesGroup } from '../reference/series-codes.js';
 import type { OpeningsAtHand } from './openings-source.js';
 
 /** For a cursor with no rows after it. */
@@ -24,35 +26,34 @@ const HOUR_MS = 60 * 60_000;
 /** The age from which a caller should know. A listing is renewed at three hours, so a normal one is younger. */
 const NOTABLE_AGE_MS = 6 * HOUR_MS;
 
-/** What is known about a search that found nothing. */
-export interface EmptySearch {
+/** What is known about a search that found nothing, with what it can drop or change. */
+export interface EmptySearch extends WaysOut {
   /** Whether `openings` are only those in the series and agencies of the query. */
   readonly isScoped: boolean;
   readonly openings: readonly Announcement[];
   /** How many match but accept only groups that were not asked for. */
   readonly others: number;
   readonly query: FilterQuery;
-  /** What dropping each filter would find. */
-  readonly relaxations: readonly Relaxation[];
 }
 
 /** Says why nothing matched. */
 export function explainNoMatches(search: EmptySearch): string[] {
-  const { isScoped, openings, others, query } = search;
+  const { isScoped, openings, others, query, unused } = search;
+  const more = unused === undefined ? [] : [unused];
   if (query.country !== undefined) {
     const countries = rankCountries(openings);
     const wanted = countryKey(query.country);
     if (!countries.some((name) => countryKey(name) === wanted)) {
-      return [describeUnknownCountry(query.country, countries, isScoped)];
+      return [describeUnknownCountry(query.country, countries, isScoped), ...more];
     }
   }
   const cause = isScoped ? describeScopedCause(search) : describeCause(search);
-  if (others === 0) return [cause];
+  if (others === 0) return [cause, ...more];
   const limited =
     others === 1
       ? '1 announcement matches but accepts only other groups'
       : `${others} announcements match but accept only other groups`;
-  return [cause, `${limited}; see limited_to_others.`];
+  return [cause, `${limited}; see limited_to_others.`, ...more];
 }
 
 /** Says that a place filter had no effect beside `remote`. */
@@ -61,6 +62,30 @@ export function explainRemote({ city, remote, states }: FilterQuery): string[] {
   if (!remote || idle.length === 0) return [];
   return [
     `A remote job can be done from anywhere in the US, so ${idle.join(' and ')} left none of them out.`,
+  ];
+}
+
+/**
+ * Says how to list the jobs that a place filter left out because they name no place: remote ones,
+ * and those whose place is settled after selection. Without it the count of them is a dead end.
+ *
+ * @param unplaced - Those of the announcements `could_not_compare` counts under `location` that pass
+ * every other filter.
+ */
+export function explainOpenPlaces(unplaced: readonly Announcement[] = []): string[] {
+  const remote = unplaced.filter(isRemote).length;
+  const negotiable = unplaced.filter((row) => !isRemote(row) && isPlaceNegotiable(row)).length;
+  return [
+    ...(remote > 0
+      ? [
+          `${remote} more ${remote > 1 ? 'are remote jobs' : 'is a remote job'}, which can be done from anywhere in the US: set remote to true to list ${remote > 1 ? 'them' : 'it'}.`,
+        ]
+      : []),
+    ...(negotiable > 0
+      ? [
+          `${negotiable} more ${negotiable > 1 ? 'settle their' : 'settles its'} place after selection: set city to "Location Negotiable", without states, to list ${negotiable > 1 ? 'them' : 'it'}.`,
+        ]
+      : []),
   ];
 }
 
@@ -75,8 +100,9 @@ export function explainGraduates(paths: readonly string[]): string[] {
 /** Says what the announcements searched may lack, and how old they are if that matters. */
 export function explainSource(
   { isScoped, openings: { asOf, skipped }, refreshing }: OpeningsAtHand,
-  { agencies = [] }: FilterQuery,
+  query: FilterQuery,
 ): string[] {
+  const { agencies = [] } = query;
   const notices: string[] = [];
   const single = agencies.filter((target) => 'agencyCode' in target).length;
   if (isScoped && single > 0) {
@@ -84,11 +110,7 @@ export function explainSource(
       `Read live for ${single > 1 ? 'these agencies' : 'this agency'}; the few announcements USAJOBS published without an agency code were not checked.`,
     );
   }
-  if (isScoped && skipped > 0) {
-    notices.push(
-      `${skipped} ${skipped > 1 ? 'announcements' : 'announcement'} in this scope could not be read and ${skipped > 1 ? 'are' : 'is'} missing here.`,
-    );
-  }
+  if (isScoped && skipped > 0) notices.push(describeSkipped(skipped, hasGroup(query)));
   const ageMs = Date.now() - Date.parse(asOf);
   if (ageMs > NOTABLE_AGE_MS) {
     notices.push(
@@ -103,23 +125,53 @@ export function explainSource(
   return notices;
 }
 
-function describeCause({ others, relaxations }: EmptySearch): string {
-  const advice = describeRelaxations(relaxations);
-  if (advice) return `Nothing matched. ${advice}`;
-  return relaxations.length > 1 && others === 0
-    ? 'Nothing matched, and no single filter is the cause; drop two or more.'
-    : 'Nothing matched.';
+/** A record that can't be read doesn't tell its series, so beside a group it may be in another. */
+function describeSkipped(skipped: number, isGrouped: boolean): string {
+  if (skipped > 1) {
+    return isGrouped
+      ? `${skipped} announcements could not be read; any in the series asked for are missing here.`
+      : `${skipped} announcements in this scope could not be read and are missing here.`;
+  }
+  return isGrouped
+    ? '1 announcement could not be read; if it is in the series asked for, it is missing here.'
+    : '1 announcement in this scope could not be read and is missing here.';
 }
 
-function describeScopedCause({ relaxations }: EmptySearch): string {
-  // Without these two the search would cover announcements that were never read.
-  const testable = relaxations.filter(({ param }) => param !== 'series' && param !== 'agencies');
-  const advice = describeRelaxations(testable);
-  return [
+/** Whether a group of series is asked for. Its scope is then every series of the agencies. */
+function hasGroup({ series = [] }: FilterQuery): boolean {
+  return series.some(isSeriesGroup);
+}
+
+function describeCause({ alternative, others, relaxations }: EmptySearch): string {
+  const advice = describeRelaxations(relaxations);
+  const isShared = !advice && relaxations.length > 1 && others === 0;
+  return joinSentences(
+    isShared
+      ? `Nothing matched, and no single ${kindsOf(relaxations)} is the cause; drop two or more.`
+      : 'Nothing matched.',
+    advice,
+    alternative,
+  );
+}
+
+function describeScopedCause({ alternative, query, relaxations }: EmptySearch): string {
+  const hasEverySeries = hasGroup(query);
+  // Without these the search would cover announcements that were never read.
+  const testable = relaxations.filter(
+    ({ param }) => param !== 'agencies' && (param !== 'series' || hasEverySeries),
+  );
+  return joinSentences(
     'Nothing matched in this scope.',
-    ...(advice ? [advice] : []),
-    'Other series and agencies were not checked.',
-  ].join(' ');
+    describeRelaxations(testable),
+    alternative,
+    hasEverySeries
+      ? 'Other agencies were not checked.'
+      : 'Other series and agencies were not checked.',
+  );
+}
+
+function joinSentences(...sentences: readonly (string | undefined)[]): string {
+  return sentences.filter((sentence) => sentence !== undefined).join(' ');
 }
 
 function describeUnknownCountry(

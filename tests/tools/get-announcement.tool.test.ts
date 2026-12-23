@@ -207,7 +207,8 @@ describe('both surfaces', () => {
     // Words that also stand elsewhere are read with their labels.
     expect(printed).toMatch(/^\*\*Found:\*\* yes$/m);
     expect(printed).toMatch(/^\*\*Text:\*\* complete$/m);
-    expect(printed).toMatch(/^- Travel: 25% or \*less\* \| <i> \| Expire date: 2027-01-09$/m);
+    expect(printed.match(/Travel: .*/g)).toEqual(['Travel: 25% or *less* | <i> | Openings: 3']);
+    expect(printed).toMatch(/^- Expire date: 2027-01-09$/m);
     expect(printed).toContain(
       '- **The public** (public): Any U.S. citizen or national can apply.\n- **Moon | walkers** (Moon | walkers)\n',
     );

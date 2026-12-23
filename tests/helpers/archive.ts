@@ -6,7 +6,7 @@
  * @module tests/helpers/archive
  */
 
-import { beforeEach } from 'vitest';
+import { beforeEach, expect } from 'vitest';
 import { type Answer, ARCHIVE, delayed, json, noMatches, text, type Upstream } from './upstream.js';
 import { type AnnouncementRecord, pageBody } from './usajobs-records.js';
 
@@ -22,9 +22,19 @@ export interface PageRequest {
   readonly query: Readonly<Record<string, string>>;
 }
 
-/** Whether a request is for the listing of every open announcement, and not for one scope. */
+/**
+ * Whether a request is for the listing of every open announcement, and not for one scope. Without
+ * a day to close from it is a count of the past.
+ */
 export const isListing = ({ query }: PageRequest) =>
+  'StartPositionCloseDate' in query &&
   !['HiringAgencyCodes', 'HiringDepartmentCodes', 'PositionSeries'].some((name) => name in query);
+
+/** USAJOBS answers the code of a group of series as if there were no such jobs, so no request may have one. */
+export function expectNoGroupAsked(requests: readonly PageRequest[]): void {
+  const series = requests.map(({ query }) => query.PositionSeries ?? '');
+  expect(series.filter((one) => one.endsWith('00'))).toEqual([]);
+}
 
 export interface Archive {
   /** The requests cancelled before they had an answer. */

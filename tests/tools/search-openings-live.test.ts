@@ -8,11 +8,11 @@
 import type { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { searchOpeningsTool } from '@/mcp-server/tools/definitions/search-openings.tool.js';
 import { getCodeLists } from '@/services/reference/code-lists.js';
 import { gs, inSeries, location, openTo } from '../helpers/announcements.js';
-import { isListing, type PageRequest } from '../helpers/archive.js';
+import { expectNoGroupAsked, isListing, type PageRequest } from '../helpers/archive.js';
 import { track } from '../helpers/clock.js';
 import { SECOND } from '../helpers/openings.js';
 import { useServices } from '../helpers/services.js';
@@ -58,6 +58,8 @@ async function loadCodeLists() {
   expect([names.agency('QXTB'), names.series('1360')]).not.toContain(undefined);
 }
 
+afterEach(() => expectNoGroupAsked(archive.requests));
+
 const recoveryOf = (reason: string) =>
   searchOpeningsTool.errors?.find((one) => one.reason === reason)?.recovery;
 
@@ -92,6 +94,10 @@ describe('a scope read live, against the whole listing', () => {
     { agencies: ['DIVA'], grade_max: '9', sort: 'closing_soon', limit: 5 },
     { agencies: ['BIT'], hiring_paths: ['any'], pay_plan: 'WG' },
     { agencies: ['PPB'] },
+    { series: ['1300'], agencies: ['BIT'] },
+    { series: ['0610', '1300'], agencies: ['BIT', 'HLA'], keywords: 'tide', grade_min: '12' },
+    { series: ['1300', '1360'], agencies: ['DIVA'], states: ['OR'], limit: 5 },
+    { series: ['0600'], agencies: ['DIVA'] },
   ])('finds and counts the same for %o', async (input) => {
     archive.records = records;
     await loadCodeLists();
@@ -135,6 +141,34 @@ describe('a scope read live, against the whole listing', () => {
     expect(archive.requests).toHaveLength(before);
     expect(numbersOf(second)).toEqual([3, 2, 1]);
     expect(second).toMatchObject({ totalCount: 5 });
+  });
+
+  it('keeps the series of a group alone, and goes on however the group is written', async () => {
+    archive.records = [
+      ...numbered(1, 3, { ...inSeries('1360'), hiringAgencyCode: 'QXTB' }),
+      ...numbered(4, 1, { ...inSeries('0303', '1399'), hiringAgencyCode: 'QXTB' }),
+      ...numbered(5, 1, { ...inSeries('0303'), hiringAgencyCode: 'QXTB' }),
+      ...numbered(6, 1, { ...inSeries('1360'), hiringAgencyCode: 'QXHB' }),
+    ];
+    const agencies = ['BIT'];
+    const first = await search({ series: ['1300', '0610'], agencies, limit: 2 });
+    expect(numbersOf(first)).toEqual([4, 3]);
+    expect(first).toMatchObject({
+      totalCount: 4,
+      applied: { series: ['1300 Group of 1 series', '0610 Nurse'] },
+    });
+    expect(archive.requests.filter((request) => !isListing(request))).toHaveLength(1);
+
+    await finishLoading();
+    // As one text, the way `content[]` prints it, and with a count from before a reload.
+    for (const series of [
+      '1300 Group of 1 series; 0610 Nurse',
+      ['1300 Group of 4 series', 'GS-610'],
+    ]) {
+      const second = await search({ series, agencies, limit: 5, cursor: first.next_cursor });
+      expect(numbersOf(second)).toEqual([2, 1]);
+      expect(second).toMatchObject({ totalCount: 4, applied: first.applied });
+    }
   });
 
   it('answers page two from the pages it kept while the listing is still loading', async () => {
@@ -201,6 +235,18 @@ describe('what a live read says about itself', () => {
     // How many of those in the whole listing were in this scope can't be told.
     await finishLoading();
     expect(await search({ series: ['1360'] })).not.toHaveProperty('notice');
+  });
+
+  it.each([
+    [1, '1 announcement could not be read; if it is in the series asked for, it is missing here.'],
+    [2, '2 announcements could not be read; any in the series asked for are missing here.'],
+  ])('with %i it could not read beside a group of series', async (count, notice) => {
+    archive.records = [
+      ...numbered(1, 3, inSeries('1360')),
+      ...numbered(4, count, { ...inSeries('0303'), positionOpenDate: '2026-12-1' }),
+    ];
+    const data = await search({ series: ['1300'], agencies: ['DIVA'] });
+    expect(data).toMatchObject({ totalCount: 3, notice });
   });
 });
 
@@ -273,6 +319,8 @@ describe('snapshot_loading', () => {
       0,
     ],
     ['of a group of agencies', { agencies: ['OT'] }, 0],
+    ['of a group of series', { series: ['1300'] }, 0],
+    ['of a group beside a series', { series: ['1360', '1300'] }, 0],
     ['with over 2,000 announcements', { series: ['1360'] }, 1],
   ])('in a scope %s says that this one needs the listing', async (_, input, scoped) => {
     archive.thin = true;

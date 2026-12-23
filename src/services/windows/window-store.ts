@@ -76,10 +76,20 @@ export class WindowReading implements Disposable {
     this.#windows = queries.map((query) => this.#hold(query));
   }
 
-  /** Reads the first page of every window, which is enough for exact totals. */
+  /**
+   * Reads the first page of every window, which is enough for exact totals. A large window keeps
+   * nothing else of it, whether or not the others arrive, so that counting takes no room.
+   */
   async measure(): Promise<WindowSizes> {
-    await this.#read(() => this.#windows.filter(({ contents }) => contents.total === undefined));
-    const sizes = this.#windows.map((window) => window.measure());
+    try {
+      await this.#read(() => this.#windows.filter(({ size }) => size === undefined));
+    } finally {
+      for (const window of this.#windows) window.splitIfLarge();
+    }
+    const sizes = this.#windows.map(({ size }) => {
+      if (!size) throw new Error('This window has not been read yet.');
+      return size;
+    });
     return {
       readAt: Math.min(...sizes.map(({ readAt }) => readAt)),
       totals: sizes.map(({ total }) => total),
@@ -123,6 +133,11 @@ export class WindowReading implements Disposable {
     return this.#held
       .values()
       .some(({ arrivalsBefore, window }) => window.arrivals > arrivalsBefore);
+  }
+
+  /** How many of the windows asked for have a total, including those earlier calls counted. */
+  get measured(): number {
+    return this.#windows.filter(({ size }) => size !== undefined).length;
   }
 
   /** Pages in memory, including those earlier calls read. */

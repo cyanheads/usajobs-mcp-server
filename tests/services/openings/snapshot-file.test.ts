@@ -101,6 +101,17 @@ describe('the copy', () => {
     });
   });
 
+  it('is taken as version 0.1.1 wrote it, with what rows and filters have used since', async () => {
+    const [row] = goodCopy().rows as [Record<string, unknown>];
+    const terms = { serviceType: 'Excepted', travel: '25% or less', supervisory: false };
+    await writeFile(
+      path,
+      gzipSync(JSON.stringify({ ...goodCopy(), rows: [{ ...row, ...terms }] })),
+    );
+
+    expect((await readAnew())?.rows).toMatchObject([terms]);
+  });
+
   it('is alone in its directory, and only its user can read either', async () => {
     const nested = join(directory, 'made', 'for it');
 

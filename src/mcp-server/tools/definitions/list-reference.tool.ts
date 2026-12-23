@@ -9,9 +9,10 @@ import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import type { ToolGates } from '../../../config/server-config.js';
 import { toWords } from '../../../services/announcements/word-match.js';
 import { getOpeningsSnapshot } from '../../../services/openings/openings-snapshot.js';
-import { getCodeLists } from '../../../services/reference/code-lists.js';
+import { type CodeEntry, getCodeLists } from '../../../services/reference/code-lists.js';
 import { GS_GRADES_URL } from '../../../services/reference/gs-grades.js';
 import {
+  COUNTED_TOPICS,
   findReferences,
   REFERENCE_TOPICS,
   type ReferenceEntry,
@@ -19,6 +20,7 @@ import {
 import { Deadline } from '../../../services/usajobs/deadline.js';
 import { codeWithName, SOURCE, sourceField } from '../shared/attribution.js';
 import {
+  type CursorPosition,
   cursorField,
   decodeCursor,
   encodeCursor,
@@ -26,13 +28,21 @@ import {
   nextCursorField,
   renderNextCursor,
 } from '../shared/cursor.js';
-import { blankAsUnset, type ChoiceAliases, choice } from '../shared/input-edges.js';
+import { resolveOneAgency } from '../shared/filter-codes.js';
+import {
+  blankAsUnset,
+  type ChoiceAliases,
+  choice,
+  choiceOrDefault,
+} from '../shared/input-edges.js';
 import { pageLimit } from '../shared/page-limit.js';
 
 const NAME = 'usajobs_list_reference';
 const MAX_ENTRIES = 1000;
 /** Longer than any agency or series name with its code in front. */
 const MAX_FILTER_LENGTH = 200;
+
+const SORT_ORDERS = ['code', 'open_announcements'] as const;
 
 const TOPIC_ALIASES: ChoiceAliases = [
   ['hiring path', 'hiring_paths'],
@@ -64,7 +74,9 @@ const entrySchema = z
     active: z
       .literal(false)
       .optional()
-      .describe('False for a retired code, which old announcements can have. Otherwise left out.'),
+      .describe(
+        'False for a retired code. Most retired codes have no announcements, not even old ones. Otherwise left out.',
+      ),
     description: z
       .string()
       .optional()
@@ -98,7 +110,13 @@ export function buildListReferenceTool({ clampLimits }: Pick<ToolGates, 'clampLi
         'hiring_paths: the groups an announcement can accept. agencies: departments and the agencies in them. series: four-digit occupation codes. pay_plans: two-letter pay systems, such as GS. grades: the education or experience GS grades usually ask for. statuses: how far along an announcement is. coverage: how recent the listing of open announcements is, how far back history goes, and what a keyword search looks at.',
       ),
       filter: blankAsUnset(z.string().max(MAX_FILTER_LENGTH)).describe(
-        'A code, an acronym, or words from the name; the start of a word is enough. For grades, one grade such as GS-9. Leave it out to list every entry in use.',
+        'A code, an acronym, or words from the name; the start of a word is enough. For series, a group such as 0800 lists every series that begins with 08. For grades, one grade such as GS-9. Leave it out to list every entry in use.',
+      ),
+      parent: blankAsUnset(z.string().max(MAX_FILTER_LENGTH)).describe(
+        'For topic agencies, the department or group whose agencies to list, as a code, acronym, or name: HS, DHS, or Homeland Security. filter then looks among those alone.',
+      ),
+      sort: choiceOrDefault(SORT_ORDERS, 'code').describe(
+        'code: the usual order, which for agencies, series, and pay plans is by code. open_announcements: the entries with the most open announcements first.',
       ),
       limit: pageSize.field,
       cursor: cursorField,
@@ -139,21 +157,40 @@ export function buildListReferenceTool({ clampLimits }: Pick<ToolGates, 'clampLi
       {
         reason: 'invalid_cursor',
         code: JsonRpcErrorCode.ValidationError,
-        when: 'The cursor cannot be read, or came from another topic or filter.',
+        when: 'The cursor cannot be read, came from another topic, filter, parent, or sort, or continues an order by open announcements that can no longer be counted.',
         recovery:
-          'Repeat the call without cursor, or pass next_cursor unchanged with the same topic and filter.',
+          'Repeat the call without cursor, or pass next_cursor unchanged with the same topic, filter, parent, and sort.',
         retryable: false,
+      },
+      {
+        reason: 'unknown_agency',
+        code: JsonRpcErrorCode.ValidationError,
+        when: 'parent names no agency, or several.',
+        recovery:
+          'Pass one of the codes from the candidates listed as parent, or repeat the call with a word from the name as filter in its place.',
+        retryable: false,
+        thrownBy: 'service',
       },
     ],
 
-    async handler({ cursor, filter, limit, topic }, ctx) {
-      const query = hashQuery(NAME, { topic, filter: filter && toWords(filter).join(' ') });
+    async handler({ cursor, filter, limit, parent: typedParent, sort, topic }, ctx) {
+      const parentName = topic === 'agencies' ? typedParent : undefined;
+      const query = hashQuery(NAME, {
+        topic,
+        filter: filter && toWords(filter).join(' '),
+        parent: parentName && toWords(parentName).join(' '),
+        sort: sort === 'code' ? undefined : sort,
+      });
       const after = cursor === undefined ? undefined : decodeCursor(cursor, query);
       if (after?.ok === false) throw ctx.fail('invalid_cursor', after.problem);
 
       using deadline = new Deadline(ctx.signal);
+      const parent =
+        parentName === undefined
+          ? undefined
+          : await resolveOneAgency(parentName, { deadline, fail: ctx.fail });
       const sources = { codeLists: getCodeLists(), snapshot: getOpeningsSnapshot() };
-      const matches = await findReferences(topic, filter, sources, deadline);
+      const matches = await findReferences({ filter, parent, topic }, sources, deadline);
       const total = matches.entries.length;
       ctx.enrich.total(total);
       ctx.enrich({
@@ -162,17 +199,53 @@ export function buildListReferenceTool({ clampLimits }: Pick<ToolGates, 'clampLi
         ...(matches.countsAsOf !== undefined && { counts_as_of: matches.countsAsOf }),
       });
 
+      // A later page keeps the order of the first, even if a listing has come in or gone since.
+      const hasCounts = matches.countsAsOf !== undefined;
+      const isByCount =
+        sort === 'open_announcements' && (after ? after.position.k !== null : hasCounts);
+      if (isByCount && !hasCounts) {
+        throw ctx.fail(
+          'invalid_cursor',
+          'This cursor continues an order by open announcements, and there is no recent listing left to count them in.',
+        );
+      }
+      const ordered = isByCount
+        ? matches.entries.toSorted((a, b) => openCount(b) - openCount(a))
+        : matches.entries;
+
       const page = pageSize.apply(limit);
-      const start = after ? indexAfter(matches.entries, after.position.c) : 0;
-      const entries = matches.entries.slice(start, start + page.limit).map(toEntry);
+      let start = 0;
+      if (after) {
+        start = isByCount
+          ? indexAfterCount(ordered, matches.entries, after.position)
+          : indexAfter(ordered, after.position.c);
+      }
+      const shown = ordered.slice(start, start + page.limit);
+      const entries = shown.map(toEntry);
 
       const notices = page.notice === undefined ? [] : [page.notice];
+      if (typedParent !== undefined && topic !== 'agencies') {
+        notices.push('parent works only with topic agencies, so it was left out.');
+      }
+      if (sort === 'open_announcements' && !isByCount && total > 0) {
+        notices.push(
+          COUNTED_TOPICS.has(topic)
+            ? 'There was no recent listing to count open announcements in, so the entries are in their usual order. A call of usajobs_search_openings loads one.'
+            : `Open announcements are not counted for ${topic}, so the entries are in their usual order.`,
+        );
+      }
       if (total === 0) {
         notices.push(
-          `No ${topic} entry matches. Try the start of one word of the name, or omit filter to list them all.`,
+          parent
+            ? explainNoneWithin(parent, filter)
+            : `No ${topic} entry matches. Try the start of one word of the name, or omit filter to list them all.`,
         );
       } else if (entries.length === 0) {
         notices.push('This cursor is past the last entry.');
+      } else if (matches.group !== undefined) {
+        notices.push(
+          `series takes ${matches.group} itself, for every series whose code begins with ${matches.group.slice(0, 2)}; usajobs_search_history needs an agency with it.`,
+        );
       } else if (topic === 'grades') {
         notices.push(
           `This is OPM's general guidance (${GS_GRADES_URL}). Each announcement sets its own requirements.`,
@@ -180,12 +253,15 @@ export function buildListReferenceTool({ clampLimits }: Pick<ToolGates, 'clampLi
       }
       if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
 
-      const last = entries.at(-1);
+      const last = shown.at(-1);
       return {
         entries,
         ...(last &&
-          start + entries.length < total && {
-            next_cursor: encodeCursor(query, { k: null, c: last.code }),
+          start + shown.length < total && {
+            next_cursor: encodeCursor(query, {
+              k: isByCount ? openCount(last) : null,
+              c: last.code,
+            }),
           }),
       };
     },
@@ -201,6 +277,14 @@ export function buildListReferenceTool({ clampLimits }: Pick<ToolGates, 'clampLi
 /** The tool as it is by default. `lint:mcp` checks exported definitions, not what builds them. */
 export const listReferenceTool = buildListReferenceTool({ clampLimits: true });
 
+/** For a parent under which there is no entry, or none that the filter finds. */
+function explainNoneWithin({ code, label }: CodeEntry, filter: string | undefined): string {
+  const name = codeWithName(code, label);
+  return filter === undefined
+    ? `No agency in use is listed under ${name}. Omit parent to list every agency.`
+    : `No agencies entry under ${name} matches. Omit filter to see what is listed there, or omit parent to search every agency.`;
+}
+
 /**
  * Where the page after `code` starts. The place is looked up, since grade ranges don't sort as
  * text. A code that a reload has removed or retired meanwhile still has its place in the order,
@@ -211,6 +295,29 @@ function indexAfter(entries: readonly ReferenceEntry[], code: string): number {
   if (index !== -1) return index + 1;
   const next = entries.findIndex((entry) => entry.code > code);
   return next === -1 ? entries.length : next;
+}
+
+/** What an entry is sorted by. Custom announcements are not counted, so theirs goes last. */
+function openCount({ openAnnouncements = -1 }: ReferenceEntry): number {
+  return openAnnouncements;
+}
+
+/**
+ * Where the page after `position` starts among the entries sorted by count. Equal counts stay in
+ * the usual order, which is that of `usual`. The counts can have changed since the page before, so
+ * what follows is judged by the count the cursor has and not by the entry's own.
+ */
+function indexAfterCount(
+  sorted: readonly ReferenceEntry[],
+  usual: readonly ReferenceEntry[],
+  { c: code, k: count }: CursorPosition,
+): number {
+  const later = new Set(usual.slice(indexAfter(usual, code)));
+  const next = sorted.findIndex((entry) => {
+    const own = openCount(entry);
+    return own < Number(count) || (own === count && later.has(entry));
+  });
+  return next === -1 ? sorted.length : next;
 }
 
 function toEntry({ active, openAnnouncements, parent, ...entry }: ReferenceEntry): Entry {

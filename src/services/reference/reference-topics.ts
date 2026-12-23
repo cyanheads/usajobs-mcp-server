@@ -6,12 +6,14 @@
 
 import { judgeAgency, toAgencyTarget } from '../announcements/filters.js';
 import { matchesEveryWord, toWords } from '../announcements/word-match.js';
+import { STRAYS, THIN_START } from '../history/history-notices.js';
 import { FIRST_COVERED_YEAR, MAX_HISTORY_ANNOUNCEMENTS } from '../history/history-plan.js';
 import { countOpenings, type Listing } from '../openings/listing.js';
 import type { OpeningsSnapshot, SnapshotCoverage } from '../openings/openings-snapshot.js';
 import type { Deadline } from '../usajobs/deadline.js';
 import { describeProgress } from '../windows/page-progress.js';
 import {
+  buildCodeList,
   type CodeEntry,
   type CodeList,
   type CodeListName,
@@ -20,7 +22,8 @@ import {
 } from './code-lists.js';
 import { GS_GRADE_RANGES, GS_GRADES_CHECKED_ON, type GsGradeRange } from './gs-grades.js';
 import { CUSTOM_PATH, HIRING_PATHS, HIRING_PATHS_CHECKED_ON } from './hiring-paths.js';
-import { agencyNamed, findByWords, payPlanNamed, seriesNamed } from './resolve.js';
+import { agencyNamed, findByWords, payPlanNamed } from './resolve.js';
+import { isSeriesGroup, seriesByCode, seriesIn } from './series-codes.js';
 import { ANNOUNCEMENT_STATUSES, STATUSES_CHECKED_ON } from './statuses.js';
 
 export const REFERENCE_TOPICS = [
@@ -34,6 +37,14 @@ export const REFERENCE_TOPICS = [
 ] as const;
 
 export type ReferenceTopic = (typeof REFERENCE_TOPICS)[number];
+
+/** The topics whose entries have `openAnnouncements` while there is a listing to count in. */
+export const COUNTED_TOPICS: ReadonlySet<ReferenceTopic> = new Set([
+  'hiring_paths',
+  'agencies',
+  'series',
+  'pay_plans',
+]);
 
 /** One entry of a topic. Only a code list's entries can be retired or have a parent. */
 export interface ReferenceEntry {
@@ -53,6 +64,8 @@ export interface ReferenceMatches {
   readonly countsAsOf?: string;
   /** Every match, in the topic's own order. */
   readonly entries: readonly ReferenceEntry[];
+  /** The code of the group whose series the entries are. Absent unless the filter was one. */
+  readonly group?: string;
   /** When a code list was loaded (ISO 8601, UTC), or the day a fixed table was last checked. */
   readonly retrievedAt: string;
 }
@@ -63,16 +76,23 @@ export interface ReferenceSources {
   readonly snapshot: OpeningsSnapshot;
 }
 
+/** What to look up. */
+export interface ReferenceQuery {
+  readonly filter?: string | undefined;
+  /** The department or group to stay within. Only agencies have one. */
+  readonly parent?: CodeEntry | undefined;
+  readonly topic: ReferenceTopic;
+}
+
 /**
  * The entries of a topic that match `filter`, or without one every entry in use. A code or an
- * acronym finds its entry even if it is retired. Open announcements are counted if a listing of
- * them is at hand; none is loaded for it.
+ * acronym finds its entry even if it is retired, and the code of a group of series finds those in
+ * it. Open announcements are counted if a listing of them is at hand; none is loaded for it.
  *
  * @throws {McpError} `upstream_unavailable` when a code list has never loaded and can't be now.
  */
 export async function findReferences(
-  topic: ReferenceTopic,
-  filter: string | undefined,
+  { filter, parent, topic }: ReferenceQuery,
   { codeLists, snapshot }: ReferenceSources,
   deadline: Deadline,
 ): Promise<ReferenceMatches> {
@@ -83,11 +103,14 @@ export async function findReferences(
       const list = await codeLists.read(topic, deadline);
       const openings = await snapshot.peek();
       const countOpen = openings && openCounter(topic, list, openings);
+      const group = topic === 'series' ? seriesGroupNamed(filter, list) : undefined;
+      const found = group ? seriesIn(group, list) : searchCodeList(topic, list, filter, parent);
       return {
-        entries: searchCodeList(topic, list, filter).map((entry) => ({
+        entries: found.map((entry) => ({
           ...toReferenceEntry(entry, list),
           ...(countOpen && { openAnnouncements: countOpen(entry) }),
         })),
+        ...(group && { group }),
         retrievedAt: list.loadedAt,
         ...(openings && { countsAsOf: openings.asOf }),
       };
@@ -125,6 +148,12 @@ export async function findReferences(
   }
 }
 
+/** The code of the group that a filter names. The list has no entry for it, only for its series. */
+function seriesGroupNamed(filter: string | undefined, series: CodeList): string | undefined {
+  const code = filter === undefined ? undefined : seriesByCode(filter, series)?.code;
+  return code !== undefined && isSeriesGroup(code) ? code : undefined;
+}
+
 function toReferenceEntry({ parent, ...entry }: CodeEntry, { byCode }: CodeList): ReferenceEntry {
   return parent === undefined
     ? entry
@@ -156,40 +185,54 @@ function openCounter(
 }
 
 interface CodeLookup {
-  /** The entry for a code in uppercase. */
-  byCode(list: CodeList, code: string): CodeEntry | undefined;
+  /** Whether the filter has a code of the list where a code belongs, and so isn't words alone. */
+  isCoded(filter: string, list: CodeList): boolean;
   named(input: string, list: CodeList): CodeEntry | undefined;
 }
 
+const firstWord = (filter: string) => toWords(filter)[0]?.toUpperCase() ?? '';
+
 const CODE_LOOKUPS: Readonly<Record<CodeListName, CodeLookup>> = {
-  agencies: { byCode: findAgency, named: agencyNamed },
-  series: {
-    byCode: ({ byCode }, code) => byCode.get(code.padStart(4, '0')),
-    named: seriesNamed,
+  agencies: {
+    isCoded: (filter, list) => findAgency(list, firstWord(filter)) !== undefined,
+    named: agencyNamed,
   },
-  pay_plans: { byCode: ({ byCode }, code) => byCode.get(code), named: payPlanNamed },
+  series: {
+    isCoded: (filter, list) => seriesByCode(filter, list) !== undefined,
+    named: seriesByCode,
+  },
+  pay_plans: {
+    isCoded: (filter, { byCode }) => byCode.has(firstWord(filter)),
+    named: payPlanNamed,
+  },
 };
 
 /**
  * A code, with or without its name behind it, or an acronym stands for one entry. Anything else
  * is searched for as words, even a whole name: "Nurse" is a series, and a word in several more.
+ *
+ * @param parent - Leaves only the entries under this one. A code still means what it means in the
+ * whole list, but an acronym or a word is looked for among these alone: `OIG` is one office here.
  */
 function searchCodeList(
   name: CodeListName,
   list: CodeList,
   filter: string | undefined,
+  parent: CodeEntry | undefined,
 ): readonly CodeEntry[] {
-  if (filter === undefined) return list.entries.filter(({ active }) => active);
+  const isWithin = (entry: CodeEntry) => parent === undefined || entry.parent === parent.code;
+  const within = parent ? buildCodeList(list.entries.filter(isWithin), list.loadedAt) : list;
+  if (filter === undefined) return within.entries.filter(({ active }) => active);
 
   const words = toWords(filter);
   const acronym = words.join(' ');
-  const { byCode, named } = CODE_LOOKUPS[name];
-  const startsWithCode = byCode(list, words[0]?.toUpperCase() ?? '') !== undefined;
-  if (startsWithCode || list.entries.some((entry) => entry.acronym?.toLowerCase() === acronym)) {
-    const entry = named(filter, list);
-    if (entry) return [entry];
+  const { isCoded, named } = CODE_LOOKUPS[name];
+  const hasCode = isCoded(filter, list);
+  if (hasCode || within.entries.some((entry) => entry.acronym?.toLowerCase() === acronym)) {
+    const entry = named(filter, hasCode ? list : within);
+    if (entry) return isWithin(entry) ? [entry] : [];
   }
-  return findByWords(words, list.entries);
+  return findByWords(words, within.entries);
 }
 
 /** An entry of a fixed table, with the names it answers to beside its label. */
@@ -210,12 +253,12 @@ const HIRING_PATH_ROWS: readonly TableRow[] = HIRING_PATHS.map(
 );
 
 const STATUS_ROWS: readonly TableRow[] = ANNOUNCEMENT_STATUSES.map(
-  ({ code, description, label, otherLabel }) =>
+  ({ aliases = [], code, description, label, otherLabel }) =>
     otherLabel === undefined
-      ? { entry: { code, label, description } }
+      ? { entry: { code, label, description }, otherNames: aliases }
       : {
           entry: { code, label, description: `${description} Also called "${otherLabel}".` },
-          otherNames: [otherLabel],
+          otherNames: [otherLabel, ...aliases],
         },
 );
 
@@ -259,7 +302,7 @@ function toGradeEntry({ code, description, label }: GsGradeRange): ReferenceEntr
 const HISTORY_COVERAGE: ReferenceEntry = {
   code: 'history',
   label: 'Past announcements',
-  description: `usajobs_search_history covers announcements opened since ${FIRST_COVERED_YEAR}, whatever became of them; the few from before are strays. One search reads at most ${MAX_HISTORY_ANNOUNCEMENTS.toLocaleString('en-US')}, and only counts a larger scope.`,
+  description: `usajobs_search_history covers announcements opened since ${FIRST_COVERED_YEAR}, whatever became of them. ${STRAYS} ${THIN_START} One search reads at most ${MAX_HISTORY_ANNOUNCEMENTS.toLocaleString('en-US')}, and only counts a larger scope.`,
 };
 
 const KEYWORD_COVERAGE: ReferenceEntry = {

@@ -142,6 +142,16 @@ describe('dropping each parameter in turn', () => {
     expect(without({ a: {} }, { salary_min: 0 })).toEqual({ salary_min: 1 });
   });
 
+  it('takes false for a choice of its own where it is one', () => {
+    const leads = { supervisoryStatus: 'Y' };
+    const records = { a: leads, b: { ...leads, ...oregon }, c: {} };
+    expect(without(records, { supervisory: false })).toEqual({ supervisory: 3 });
+    expect(without(records, { supervisory: false, states: ['Oregon'] })).toEqual({
+      supervisory: 1,
+      states: 0,
+    });
+  });
+
   it('counts only rows that are wanted', () => {
     const records = { a: gs('09'), b: { ...gs('09'), positionTitle: 'Moon Watcher' } };
     const isWanted = ({ title }: Announcement) => title === 'Moon Watcher';

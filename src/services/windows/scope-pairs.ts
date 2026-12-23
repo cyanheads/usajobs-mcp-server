@@ -6,6 +6,7 @@
  */
 
 import type { CodeEntry, CodeList } from '../reference/code-lists.js';
+import { isSeriesGroup } from '../reference/series-codes.js';
 import type { AnnouncementQuery } from '../usajobs/usajobs-client.js';
 
 /** The most combinations one call reads. */
@@ -19,7 +20,7 @@ export type AgencyScope =
   | Required<Pick<AnnouncementQuery, 'departmentCode'>>
   | Required<Pick<AnnouncementQuery, 'agencyCode'>>;
 
-/** The scope of one archive query. At least one of its members is set. */
+/** The scope of one archive query. A side without a member is open, so with none it is every announcement. */
 export type ScopePair = Pick<AnnouncementQuery, 'agencyCode' | 'departmentCode' | 'series'>;
 
 /** Whether the code stands for a group of agencies, which the archive can't be asked for. */
@@ -46,12 +47,20 @@ export function toAgencyScope({ code }: CodeEntry, { byCode }: CodeList): Agency
  * Every combination of the series and agencies, each once. Either list can be empty, which
  * leaves that side open; with both empty there are none. Compare the length with
  * {@link MAX_SCOPE_PAIRS} before reading them.
+ *
+ * With a group among the series, the agencies are read whole, and the caller has to pick its
+ * series out of what comes. The archive takes no group: it answers one as if there were no jobs.
+ *
+ * @returns Undefined for a group without agencies, since no query leads to it. An empty list would
+ * stand for every announcement there is.
  */
 export function toScopePairs(
   series: readonly string[],
   agencies: readonly AgencyScope[],
-): ScopePair[] {
-  const bySeries = [...new Set(series)].map((code) => ({ series: code }));
+): ScopePair[] | undefined {
+  const hasGroup = series.some(isSeriesGroup);
+  if (hasGroup && agencies.length === 0) return;
+  const bySeries = hasGroup ? [] : [...new Set(series)].map((code) => ({ series: code }));
   const byAgency = [
     ...new Map(agencies.map((agency) => [Object.values(agency).join(), agency])).values(),
   ];

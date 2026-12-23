@@ -307,15 +307,330 @@ describe('a scope that is too large', () => {
     expect(Date.now() - askedAt).toBeLessThanOrEqual(50 * SECOND);
   });
 
-  it('is the same with other filters, and costs nothing the second time', async () => {
+  it('is the same with other filters, and costs nothing for the rest of the hour', async () => {
     archive.thin = true;
     archive.records = numbered(1, 10_001, opened('2025-02-02'));
     const first = await search({ series: ['1360'] });
     expect(newPages()).toHaveLength(5);
+    // The total was counted first, and the years a second or so later.
+    vi.setSystemTime(Date.now() + HOUR - 5 * SECOND);
     const second = await search({ series: ['1360'], keywords: 'moon', states: ['OR'] });
     expect(newPages()).toEqual([]);
     expect(second).toMatchObject({ window_counts: first.window_counts, totalCount: 10_001 });
-    expect(second.applied).toMatchObject({ keywords: 'moon', states: ['OR Oregon'] });
+    expect(second.applied).toEqual(first.applied);
+  });
+});
+
+describe('a call that names neither series nor agencies', () => {
+  const YEARS = ['2023', '2024', '2025', '2026'].map((year) =>
+    year === '2026' ? 'all 2026-01-01..2026-12-22 #1' : `all ${year}-01-01..${year}-12-31 #1`,
+  );
+  /** More than one search reads: these many opened in each year, and in no series or agency in particular. */
+  const fill = (byYear: Record<number, number>) => {
+    archive.thin = true;
+    archive.records = Object.entries(byYear).flatMap(([year, count], index) =>
+      numbered(1 + index * 100_000, count, {
+        ...inSeries(index % 2 === 0 ? '1360' : '0610'),
+        positionOpenDate: `${year}-06-01`,
+      }),
+    );
+  };
+  const manyEachYear = () => fill({ 2023: 4000, 2024: 5000, 2025: 6000, 2026: 7000 });
+  const countsOf = ({ window_counts: counts = [] }: Data) =>
+    counts.map((one) => [one.opened_from, one.opened_to, one.announcements]);
+
+  it('is counted by year with one request for each, and none for all of them', async () => {
+    fill({ 2023: 3, 2024: 8000, 2025: 2001, 2026: 5 });
+
+    const data = await search({ opened_from: '2024-01-01', opened_to: '2025-12-31' });
+
+    // Neither count has a code, which would name one agency or series.
+    expect(data.window_counts).toEqual([
+      { opened_from: '2024-01-01', opened_to: '2024-12-31', announcements: 8000 },
+      { opened_from: '2025-01-01', opened_to: '2025-12-31', announcements: 2001 },
+    ]);
+    expect(data).toMatchObject({
+      status: 'too_broad',
+      totalCount: 10_001,
+      announcements: [],
+      applied: { opened_from: '2024-01-01', opened_to: '2025-12-31' },
+    });
+    expect(newPages()).toEqual(['all 2024-01-01..2024-12-31 #1', 'all 2025-01-01..2025-12-31 #1']);
+  });
+
+  it('covers the default window when it says nothing at all', async () => {
+    manyEachYear();
+    const data = await search({});
+    expect(countsOf(data)).toEqual([
+      ['2023-01-01', '2023-12-31', 4000],
+      ['2024-01-01', '2024-12-31', 5000],
+      ['2025-01-01', '2025-12-31', 6000],
+      ['2026-01-01', '2026-12-22', 7000],
+    ]);
+    expect(data.totalCount).toBe(22_000);
+    expect(newPages()).toEqual(YEARS);
+    expect(codeLists.requests).not.toContain('payplans');
+  });
+
+  it('counts a year only on the days inside the window', async () => {
+    archive.thin = true;
+    archive.records = [
+      ...numbered(1, 9, { positionOpenDate: '2021-02-02' }),
+      ...numbered(101, 4000, { positionOpenDate: '2021-02-03' }),
+      ...numbered(10_001, 4000, { positionOpenDate: '2022-07-07' }),
+      ...numbered(20_001, 4000, { positionOpenDate: '2023-11-14' }),
+      ...numbered(30_001, 9, { positionOpenDate: '2023-11-15' }),
+    ];
+    const data = await search({ opened_from: '2021-02-03', opened_to: '2023-11-14' });
+    expect(countsOf(data)).toEqual([
+      ['2021-02-03', '2021-12-31', 4000],
+      ['2022-01-01', '2022-12-31', 4000],
+      ['2023-01-01', '2023-11-14', 4000],
+    ]);
+    expect(newPages()).toHaveLength(3);
+  });
+
+  it.each<[string, string, string, number]>([
+    ['one calendar year', '2025-02-02', '2025-11-30', 1],
+    ['12 calendar years', '2014-12-31', '2025-12-31', 12],
+    ['13 calendar years', '2013-12-31', '2025-12-31', 1],
+  ])('takes a request for each count over %s', async (_, from, to, requests) => {
+    fill({ 2025: 10_001 });
+    const data = await search({ opened_from: from, opened_to: to });
+    expect(data).toMatchObject({ status: 'too_broad', totalCount: 10_001 });
+    expect(data.window_counts).toHaveLength(requests);
+    expect(data.window_counts?.at(0)).toMatchObject({ opened_from: from });
+    expect(data.window_counts?.at(-1)).toMatchObject({ opened_to: to, announcements: 10_001 });
+    expect(newPages()).toHaveLength(requests);
+  });
+
+  it('is read whole at 10,000, over several years or one, and no more than counted at 10,001', async () => {
+    const over = { opened_from: '2024-01-01', opened_to: '2025-12-31' };
+    fill({ 2024: 4000, 2025: 6000 });
+    const most = await search(over);
+    expect(most.status).toBe('complete');
+    expect(most).not.toHaveProperty('window_counts');
+    // The counts were its first requests, and the date parts of both years followed.
+    expect(newPages().slice(0, 2)).toEqual([
+      'all 2024-01-01..2024-03-31 #1',
+      'all 2024-01-01..2024-12-31 #1',
+    ]);
+
+    vi.setSystemTime(Date.now() + 24 * HOUR);
+    fill({ 2024: 4000, 2025: 6001 });
+    newPages();
+    expect(await search(over)).toMatchObject({ status: 'too_broad', totalCount: 10_001 });
+    expect(newPages()).toHaveLength(2);
+  });
+
+  it('has the whole summary and every page when it is small, also over New Year', async () => {
+    archive.records = [
+      ...numbered(1, 1, { positionOpenDate: '2024-12-30' }),
+      ...numbered(2, 2, { ...TIDES, positionOpenDate: '2024-12-31' }),
+      ...numbered(4, 1, { hiringAgencyCode: 'QXTB', positionOpenDate: '2025-01-01' }),
+      ...numbered(5, 1, { positionOpenDate: '2025-01-02' }),
+    ];
+    const input = { opened_from: '2024-12-31', opened_to: '2025-01-01', limit: 2 };
+
+    const first = await search(input);
+
+    expect(first).toMatchObject({
+      status: 'complete',
+      totalCount: 3,
+      announcements_read: 3,
+      by_year: [
+        { year: 2024, partial: true, announcements: 2 },
+        { year: 2025, partial: true, announcements: 1 },
+      ],
+      agencies: [
+        { code: 'QX', announcements: 2 },
+        { code: 'QXTB', announcements: 1 },
+      ],
+      series: [{ code: '1360', announcements: 2 }],
+      announcements: [{ control_number: '4' }, { control_number: '3' }],
+    });
+    expect(first).not.toHaveProperty('notice');
+    const second = await search({ ...input, cursor: first.next_cursor });
+    expect(second.announcements).toMatchObject([{ control_number: '2' }]);
+    expect(newPages()).toEqual(['all 2024-12-31..2024-12-31 #1', 'all 2025-01-01..2025-01-01 #1']);
+  });
+
+  it('that finds nothing says so', async () => {
+    const data = await search({ opened_from: '2025-03-01', opened_to: '2025-03-02' });
+    expect(data).toMatchObject({ status: 'complete', totalCount: 0, announcements: [] });
+  });
+
+  it('applies its other filters to what it can read', async () => {
+    archive.records = [
+      ...numbered(1, 2, { positionOpenDate: '2025-03-04', positionTitle: 'Moon Clerk' }),
+      ...numbered(3, 3, { positionOpenDate: '2025-03-04' }),
+    ];
+    const day = { opened_from: '2025-03-04', opened_to: '2025-03-04' };
+    expect(await search({ ...day, keywords: 'moon' })).toMatchObject({
+      status: 'complete',
+      announcements_read: 5,
+      totalCount: 2,
+      applied: { ...day, keywords: 'moon' },
+    });
+  });
+
+  describe('that runs out of time', () => {
+    /** Which pages were asked for. One that takes over 35 seconds is given up on and asked for again. */
+    const yearsAskedFor = () => [...new Set(newPages())];
+    const slowly = (...years: string[]) => {
+      archive.latency = ({ query }) =>
+        years.some((year) => query.StartPositionOpenDate?.startsWith(year))
+          ? 60 * SECOND
+          : 20 * SECOND;
+    };
+
+    it('says how many years it has, and asks only for the others when it is repeated', async () => {
+      manyEachYear();
+      slowly('2024', '2026');
+
+      const error = await failed({});
+
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.Timeout,
+        message: 'USAJOBS did not send all of these counts in time: 2 of 4 years are in.',
+        data: {
+          reason: 'history_incomplete',
+          retryable: true,
+          years_counted: 2,
+          years_total: 4,
+          recovery: { hint: recoveryOf('history_incomplete') },
+        },
+      });
+      expect(yearsAskedFor()).toEqual(YEARS);
+
+      // One more each time, and the years from before still count.
+      slowly('2026');
+      expect(await failed({})).toMatchObject({ data: { years_counted: 3, years_total: 4 } });
+      expect(yearsAskedFor()).toEqual([YEARS[1], YEARS[3]]);
+
+      slowly();
+      expect((await search({})).totalCount).toBe(22_000);
+      expect(yearsAskedFor()).toEqual([YEARS[3]]);
+    });
+
+    it('needs only the years it lacks half an hour later as well', async () => {
+      manyEachYear();
+      slowly('2024');
+      await failed({});
+      newPages();
+      slowly();
+      vi.setSystemTime(Date.now() + 30 * 60 * SECOND);
+
+      expect((await search({})).totalCount).toBe(22_000);
+
+      expect(newPages()).toEqual([YEARS[1]]);
+    });
+
+    it('is an ordinary failure when no year came', async () => {
+      archive.instead = () => silence;
+      expect(await failed({})).toMatchObject({
+        message: 'USAJOBS sent nothing in the time this call has.',
+        data: { reason: 'upstream_unavailable', retryable: true },
+      });
+    });
+
+    it('while it reads what it counted says how many pages it has', async () => {
+      fill({ 2024: 4000, 2025: 6000 });
+      archive.latency = ({ page }) => (page === 1 ? 10 : 60) * SECOND;
+      expect(await failed({ opened_from: '2024-01-01', opened_to: '2025-12-31' })).toMatchObject({
+        message: expect.stringMatching(
+          /^USAJOBS did not send all of these announcements in time: /,
+        ),
+        data: { reason: 'history_incomplete', pages_read: expect.any(Number) },
+      });
+    });
+  });
+
+  it('fails when a year can not be read, and keeps the others for the next call', async () => {
+    manyEachYear();
+    archive.instead = ({ query }) =>
+      query.StartPositionOpenDate === '2025-01-01' ? text('No', { status: 500 }) : undefined;
+    expect(await failed({})).toMatchObject({
+      data: { reason: 'upstream_unavailable', status: 500, retryable: true },
+    });
+    archive.instead = () => undefined;
+    newPages();
+    expect((await search({})).totalCount).toBe(22_000);
+    expect(newPages()).toEqual([YEARS[2]]);
+  });
+
+  it('sends nothing when it is repeated within the hour, whatever filters it has', async () => {
+    manyEachYear();
+    const first = await search({});
+    newPages();
+    vi.setSystemTime(Date.now() + HOUR - SECOND);
+    expect(await search({ keywords: 'moon' })).toMatchObject({
+      window_counts: first.window_counts,
+      retrieved_at: first.retrieved_at,
+    });
+    expect(newPages()).toEqual([]);
+
+    // Then only the year that is not over, until the next day.
+    vi.setSystemTime(Date.now() + HOUR);
+    await search({});
+    expect(newPages()).toEqual([YEARS[3]]);
+  });
+
+  it('has the time of its oldest count', async () => {
+    manyEachYear();
+    const first = await search({ opened_from: '2024-01-01', opened_to: '2025-12-31' });
+    expect(first.status).toBe('too_broad');
+    newPages();
+    await advance(600 * SECOND);
+
+    const second = await search({ opened_from: '2024-01-01' });
+
+    expect(newPages()).toEqual([YEARS[3]]);
+    expect(second.retrieved_at).toBe(first.retrieved_at);
+  });
+
+  it('counts at most four years at a time', async () => {
+    archive.thin = true;
+    archive.records = numbered(1, 10_001, { positionOpenDate: '2020-06-01' });
+    let most = 0;
+    archive.latency = () => {
+      most = Math.max(most, archive.inFlight.length);
+      return 10 * SECOND;
+    };
+    const data = await search({ opened_from: '2017-01-01' });
+    expect(data.window_counts).toHaveLength(10);
+    expect(most).toBe(4);
+    expect(Date.now()).toBeLessThan(NOON + 40 * SECOND);
+  });
+
+  it('shares the years it has in common with another call, which goes on when it is cancelled', async () => {
+    manyEachYear();
+    archive.latency = () => 10 * SECOND;
+    const owner = new AbortController();
+    const early = track(
+      runToolContract(
+        searchHistoryTool,
+        { opened_from: '2024-01-01', opened_to: '2025-12-31' },
+        { context: { signal: owner.signal } },
+      ),
+    );
+    await advance(3 * SECOND);
+    const late = search({ opened_from: '2025-01-01', opened_to: '2026-12-22' });
+    await advance(3 * SECOND);
+    // It waits for the year that the other call is reading.
+    expect(newPages()).toEqual([YEARS[1], YEARS[2], YEARS[3]]);
+
+    owner.abort(new Error('Changed my mind'));
+    const data = await settle(late);
+
+    if (data.status === 'rejected') throw data.reason;
+    expect(countsOf(data.value)).toEqual([
+      ['2025-01-01', '2025-12-31', 6000],
+      ['2026-01-01', '2026-12-22', 7000],
+    ]);
+    // Only what the cancelled call was reading for both of them is asked for again.
+    expect(newPages()).toEqual([YEARS[2]]);
+    expect(early.result?.status).toBe('fulfilled');
   });
 });
 

@@ -7,7 +7,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { describe, expect, it } from 'vitest';
-import { pageLimit } from '@/mcp-server/tools/shared/page-limit.js';
+import { pageLimit, rowCount } from '@/mcp-server/tools/shared/page-limit.js';
 import { dataOf, errorIn } from '../../helpers/tool-result.js';
 
 /** A tool that returns the page size it settled on. */
@@ -73,6 +73,15 @@ it.each([
 
 it.each([41, '5000'])('refuses %j when told to', async (limit) => {
   expect(await refused(strict, limit)).toMatchObject([{ path: ['limit'], maximum: 40 }]);
+});
+
+it('calls another number of rows by its own name', () => {
+  const { apply } = rowCount('tide_limit', { cap: 40, clamp: true });
+  expect(apply(40)).toEqual({ limit: 40 });
+  expect(apply(41)).toEqual({
+    limit: 40,
+    notice: 'tide_limit 41 was reduced to 40, the most one call returns.',
+  });
 });
 
 it('advertises the cap only where it is enforced', () => {

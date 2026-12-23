@@ -7,12 +7,13 @@
 
 import type { CodeEntry, CodeList } from '../reference/code-lists.js';
 import type { CodeNames } from '../reference/code-names.js';
+import { groupOf, isSeriesGroup } from '../reference/series-codes.js';
 import { type AgencyScope, isUmbrella, toAgencyScope } from '../windows/scope-pairs.js';
 import { type Announcement, type Place, topAnnualPay } from './announcement.js';
 import { allOf, anyOf, type Outcome, passIf } from './filter-outcome.js';
 import { isAtLeast, orderGrades, planIn, toGrade } from './grades.js';
 import { buildPlaceTest, type PlaceQuery } from './place-filter.js';
-import { matchesEveryWord, toWords } from './word-match.js';
+import { spaceWords, toWords, wordTest } from './word-match.js';
 
 /** The plan grades are taken to be in when the caller names none. */
 export const DEFAULT_PAY_PLAN = 'GS';
@@ -64,6 +65,40 @@ export const SHORTENED_CLEARANCES: readonly (readonly [string, string])[] = [
   ['L Access Authorization', 'l'],
 ];
 
+/** Values of `service_types`, made the same way. */
+export const SERVICE_TYPES = ['competitive', 'excepted', 'senior-executive'] as const;
+
+/**
+ * The levels of travel that can be a maximum, as `[label, value]`, from the least travel to the
+ * most. The order is that of the codes USAJOBS gives them.
+ */
+export const TRAVEL_LEVELS = [
+  ['Not required', 'not-required'],
+  ['Occasional travel', 'occasional'],
+  ['25% or less', '25'],
+  ['50% or less', '50'],
+  ['75% or less', '75'],
+] as const;
+
+/** Values of `travel_max`. */
+export const TRAVEL_MAXIMUMS = TRAVEL_LEVELS.map(([, value]) => value);
+
+/** The level above those. As a maximum it would leave nothing out. */
+const MOST_TRAVEL = '76% or greater';
+
+/** How history counts an announcement that USAJOBS gives no status. */
+export const NO_STATUS = 'not published';
+
+/** Values of `statuses`, made the same way from the statuses in records and {@link NO_STATUS}. */
+export const STATUSES = [
+  'accepting-applications',
+  'job-closed',
+  'applications-under-review',
+  'job-canceled',
+  'candidate-selected',
+  'not-published',
+] as const;
+
 /** What an agency filter covers: a department, one agency, or the departments filed under one name. */
 export type AgencyTarget =
   | { readonly departmentCode: string }
@@ -94,15 +129,21 @@ export interface FilterQuery extends PlaceQuery {
   readonly pay_plan?: string | undefined;
   /** US dollars a year. */
   readonly salary_min?: number | undefined;
-  /** Four-digit codes. */
+  /** Four-digit codes. One that ends in `00` is a group: `2200` is every series from 2201 to 2299. */
   readonly series?: readonly string[] | undefined;
+  readonly service_types?: readonly (typeof SERVICE_TYPES)[number][] | undefined;
+  readonly statuses?: readonly (typeof STATUSES)[number][] | undefined;
+  /** Whether the job supervises others. False asks for those that don't. */
+  readonly supervisory?: boolean | undefined;
+  readonly travel_max?: (typeof TRAVEL_MAXIMUMS)[number] | undefined;
   readonly work_schedules?: readonly (typeof WORK_SCHEDULES)[number][] | undefined;
 }
 
 export type FilterParam = keyof FilterQuery;
 
 /** What an announcement can fail to publish, as `could_not_compare` names it. */
-export type Subject = 'agency' | 'grade' | 'location' | 'salary';
+export type Subject =
+  'agency' | 'grade' | 'location' | 'salary' | 'service_type' | 'supervisory' | 'travel';
 
 export type FilterTest = (announcement: Announcement) => Outcome;
 
@@ -124,6 +165,15 @@ export const keywordFilter: Filter = {
     keywords === undefined ? undefined : buildKeywordTest(keywords, names),
 };
 
+export const placeFilter: Filter = {
+  params: ['states', 'city', 'country', 'remote'],
+  subject: 'location',
+  build: (query) => {
+    const judge = buildPlaceTest(query);
+    return judge && (({ locations }) => anyOf(locations.length > 0 ? locations : [NOWHERE], judge));
+  },
+};
+
 /** Every filter, the quickest first. */
 export const FILTERS: readonly Filter[] = [
   {
@@ -139,7 +189,9 @@ export const FILTERS: readonly Filter[] = [
   {
     params: ['series'],
     build: ({ series: wanted }) =>
-      wanted && (({ series }) => passIf(series.some((code) => wanted.includes(code)))),
+      wanted &&
+      (({ series }) =>
+        passIf(series.some((code) => wanted.some((one) => coversSeries(one, code))))),
   },
   {
     params: ['agencies'],
@@ -164,6 +216,43 @@ export const FILTERS: readonly Filter[] = [
       wanted && buildLabelTest(wanted, ({ clearance }) => clearance),
   },
   {
+    params: ['service_types'],
+    subject: 'service_type',
+    build: ({ service_types: wanted }) => {
+      if (!wanted) return;
+      const isWanted = buildLabelTest(wanted, ({ serviceType }) => serviceType);
+      return (announcement) =>
+        announcement.serviceType === undefined ? 'unknown' : isWanted(announcement);
+    },
+  },
+  {
+    params: ['supervisory'],
+    subject: 'supervisory',
+    build: ({ supervisory: wanted }) =>
+      wanted === undefined
+        ? undefined
+        : ({ supervisory }) =>
+            supervisory === undefined ? 'unknown' : passIf(supervisory === wanted),
+  },
+  {
+    params: ['travel_max'],
+    subject: 'travel',
+    build: ({ travel_max: most }) => {
+      if (most === undefined) return;
+      const highest = TRAVEL_MAXIMUMS.indexOf(most);
+      const judge = memoize((label): Outcome => {
+        const rank = TRAVEL_RANKS.get(toValue(label));
+        return rank === undefined ? 'unknown' : passIf(rank <= highest);
+      });
+      return ({ travel }) => (travel === undefined ? 'unknown' : judge(travel));
+    },
+  },
+  {
+    params: ['statuses'],
+    build: ({ statuses: wanted }) =>
+      wanted && buildLabelTest(wanted, ({ status }) => status ?? NO_STATUS),
+  },
+  {
     params: ['pay_plan', 'grade_min', 'grade_max'],
     subject: 'grade',
     build: buildGradeTest,
@@ -179,18 +268,14 @@ export const FILTERS: readonly Filter[] = [
       };
     },
   },
-  {
-    params: ['states', 'city', 'country', 'remote'],
-    subject: 'location',
-    build: (query) => {
-      const judge = buildPlaceTest(query);
-      return (
-        judge && (({ locations }) => anyOf(locations.length > 0 ? locations : [NOWHERE], judge))
-      );
-    },
-  },
+  placeFilter,
   keywordFilter,
 ];
+
+/** Whether a code asked for is this series or its group. */
+function coversSeries(wanted: string, code: string): boolean {
+  return wanted === code || (isSeriesGroup(wanted) && groupOf(code) === wanted);
+}
 
 /** What a resolved agency covers. */
 export function toAgencyTarget(entry: CodeEntry, agencies: CodeList): AgencyTarget {
@@ -222,8 +307,19 @@ export function judgeAgency(
   return !namesAgency && isSameDepartment ? 'unknown' : 'fail';
 }
 
+/** A label as a value of a filter: `Full-time` is `full-time`. */
+const toValue = (label: string) => toWords(label).join('-');
+
 const VALUE_BY_LABEL = new Map(
-  SHORTENED_CLEARANCES.map(([label, value]) => [toWords(label).join('-'), value]),
+  SHORTENED_CLEARANCES.map(([label, value]) => [toValue(label), value]),
+);
+
+/** Every level of travel in use, by its label, with its place from the least to the most. */
+const TRAVEL_RANKS = new Map(
+  [...TRAVEL_LEVELS.map(([label]) => label), MOST_TRAVEL].map((label, rank) => [
+    toValue(label),
+    rank,
+  ]),
 );
 
 /** Compares a label as published with the values callers use. */
@@ -232,7 +328,7 @@ function buildLabelTest(
   labelOf: (announcement: Announcement) => string | undefined,
 ): FilterTest {
   const isWanted = memoize((label) => {
-    const value = toWords(label).join('-');
+    const value = toValue(label);
     return wanted.includes(VALUE_BY_LABEL.get(value) ?? value);
   });
   return (announcement) => {
@@ -265,32 +361,44 @@ function buildGradeTest(query: FilterQuery): FilterTest | undefined {
   };
 }
 
-/**
- * Every word has to be in the title, or in the name or acronym of the agency, department,
- * organization, or series. The code lists supply what the record doesn't publish.
- */
 function buildKeywordTest(keywords: string, names: CodeNames): FilterTest | undefined {
-  const query = toWords(keywords);
-  if (query.length === 0) return;
-  /** The query words that a code's listed name has. */
+  const words = toWords(keywords);
+  if (words.length === 0) return;
+  const wordsOf = keywordMatcher(words, names);
+  return (announcement) => passIf(words.every(wordsOf(announcement)));
+}
+
+/**
+ * Tells of an announcement whether it has one of these words: in its title, or in the name or
+ * acronym of its agency, department, organization, or series. The code lists supply what the
+ * record doesn't publish.
+ *
+ * @param words - All that will be asked about.
+ */
+export function keywordMatcher(
+  words: readonly string[],
+  names: CodeNames,
+): (announcement: Announcement) => (word: string) => boolean {
+  const tests = new Map(words.map((word) => [word, wordTest(word)]));
+  /** The words that a code's listed name has. */
   const wordsIn = (nameOf: (code: string) => string | undefined) =>
     memoize((code) => {
-      const words = toWords(nameOf(code) ?? '');
-      return query.filter((word) => matchesEveryWord([word], words));
+      const name = spaceWords(toWords(nameOf(code) ?? '').join(' '));
+      return new Set(words.filter((word) => tests.get(word)?.(name)));
     });
   const inSeries = wordsIn((code) => names.series(code));
   const inAcronym = wordsIn((code) => names.agencyAcronym(code));
   const inAgency = wordsIn((code) => names.agency(code));
 
   return ({ agencyCode, agencyName, departmentCode, searchText, series }) => {
-    const words = searchText.split(' ');
-    const isListed = (word: string) =>
-      series.some((code) => inSeries(code).includes(word)) ||
-      inAcronym(departmentCode).includes(word) ||
+    const text = spaceWords(searchText);
+    return (word) =>
+      tests.get(word)?.(text) === true ||
+      series.some((code) => inSeries(code).has(word)) ||
+      inAcronym(departmentCode).has(word) ||
       (agencyCode !== undefined &&
-        (inAcronym(agencyCode).includes(word) ||
-          (agencyName === undefined && inAgency(agencyCode).includes(word))));
-    return passIf(query.every((word) => matchesEveryWord([word], words) || isListed(word)));
+        (inAcronym(agencyCode).has(word) ||
+          (agencyName === undefined && inAgency(agencyCode).has(word))));
   };
 }
 

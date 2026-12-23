@@ -8,7 +8,7 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildSearchOpeningsTool,
   searchOpeningsTool,
@@ -20,12 +20,13 @@ import {
   TOO_MANY_SERIES,
 } from '../helpers/filter-codes.js';
 import { HOUR, NOON } from '../helpers/openings.js';
-import { useServices } from '../helpers/services.js';
+import { AGENCIES, useServices } from '../helpers/services.js';
 import { dataOf, errorIn, leavesOf, plainText } from '../helpers/tool-result.js';
 import { json, text } from '../helpers/upstream.js';
 import {
   type AnnouncementRecord,
   announcement,
+  code,
   codeListBody,
   sparseAnnouncement,
 } from '../helpers/usajobs-records.js';
@@ -67,6 +68,12 @@ const listed = (...records: Partial<AnnouncementRecord>[]) =>
     sparseAnnouncement({ usajobsControlNumber: 1000 - index, ...PUBLIC, ...record }),
   );
 const at = (index: number) => 1000 - index;
+/** The three things a job says of itself that `supervisory`, `travel_max`, and `service_types` read. */
+const onTerms = (supervisoryStatus: string, travelRequirement: string, serviceType: string) => ({
+  supervisoryStatus,
+  travelRequirement,
+  serviceType,
+});
 
 const SOURCE =
   'USAJOBS (https://www.usajobs.gov), US Office of Personnel Management. Unofficial service, not endorsed by OPM.';
@@ -83,23 +90,30 @@ describe('both surfaces', () => {
     const oregon = { positionlocations: [location('Astoria', 'Oregon')] };
     const negotiable = { positionlocations: [location('Location Negotiable', null)] };
     const fits = { payScale: 'GS', maximumSalary: 99_000, salaryType: 'Per Year' };
-    await hold([
+    const lead = (index: number, record: Partial<AnnouncementRecord> = {}) =>
       announcement({
-        usajobsControlNumber: 910000001,
+        usajobsControlNumber: 910000000 + index,
+        supervisoryStatus: 'Y',
+        ...record,
+      });
+    await hold([
+      lead(1, {
         positionTitle: 'Tide *Clerk* [senior] | <b>A&B</b> `x` _y_',
         positionCloseDate: '2027-01-02',
         salaryType: 'Per Hour',
         minimumSalary: 41,
         maximumSalary: 52,
-        supervisoryStatus: 'Y',
         ...openTo('The public', 'Moon | walkers'),
       }),
-      announcement({ usajobsControlNumber: 910000002, ...VETERANS }),
-      announcement({ usajobsControlNumber: 910000003 }),
-      announcement({ usajobsControlNumber: 910000004, ...negotiable }),
-      announcement({ usajobsControlNumber: 910000005, ...oregon, ...fits, payScale: 'WG' }),
-      announcement({ usajobsControlNumber: 910000006, ...oregon, ...fits, salaryType: 'Per Day' }),
-      announcement({ usajobsControlNumber: 910000007, ...oregon, hiringAgencyCode: null }),
+      lead(2, VETERANS),
+      lead(3),
+      lead(4, negotiable),
+      lead(5, { ...oregon, ...fits, payScale: 'WG' }),
+      lead(6, { ...oregon, ...fits, salaryType: 'Per Day' }),
+      lead(7, { ...oregon, hiringAgencyCode: null }),
+      lead(8, { supervisoryStatus: null }),
+      lead(9, { travelRequirement: null }),
+      lead(10, { serviceType: null }),
     ]);
 
     const result = await call({
@@ -108,6 +122,9 @@ describe('both surfaces', () => {
       states: ['OR'],
       grade_min: '9',
       salary_min: 50_000,
+      supervisory: true,
+      travel_max: '50',
+      service_types: ['competitive'],
       hiring_paths: ['graduates'],
       limit: 1,
       sort: 'closing_soon',
@@ -119,8 +136,18 @@ describe('both surfaces', () => {
       as_of: '2026-12-22T17:00:00.000Z',
       source: SOURCE,
       limited_to_others: { count: 1, by_path: [{ code: 'vet', count: 1 }] },
-      could_not_compare: { agency: 1, location: 1, grade: 1, salary: 1 },
+      could_not_compare: {
+        agency: 1,
+        location: 1,
+        grade: 1,
+        salary: 1,
+        supervisory: 1,
+        travel: 1,
+        service_type: 1,
+      },
     });
+    const subjects = searchOpeningsTool.output.shape.could_not_compare.unwrap().shape;
+    expect(Object.keys(data.could_not_compare ?? {}).sort()).toEqual(Object.keys(subjects).sort());
     // Nothing the tool can return is missing here, so nothing escapes the comparison below.
     const paths = new Set(leavesOf(data).map(([path]) => path));
     const { announcements, ...others } = searchOpeningsTool.output.shape;
@@ -140,9 +167,8 @@ describe('both surfaces', () => {
     }
     // Small numbers turn up anywhere, so these are read with their labels.
     expect(printed).toContain('- Limited to other groups: 1 (vet 1)');
-    expect(printed).toMatch(
-      /- Could not compare: (?:(?:agency|location|grade|salary) 1(?:; |$)){4}/m,
-    );
+    expect(printed).toMatch(/^- Could not compare: (?:[a-z_]+ 1(?:; |$)){7}$/m);
+    expect(printed).toMatch(/ \| Supervisory: yes \| Travel: Occasional travel \| /);
     expect(printed).toContain(
       '- Related series: 0303 Miscellaneous Clerk And Assistant (matches 2, openings without keywords 2); 1360 Oceanography (matches 2, openings without keywords 2)',
     );
@@ -239,6 +265,9 @@ describe('applied', () => {
       appointment_types: ['Temporary promotion'],
       work_schedules: ['full time'],
       clearances: ['Q Access Authorization', 'top_secret'],
+      supervisory: false,
+      travel_max: '25% or less',
+      service_types: ['SES', 'Excepted service'],
       opened_since: '2026-12-01',
       closes_by: '2027-02-01',
       sort: 'Closing soon',
@@ -260,6 +289,9 @@ describe('applied', () => {
       appointment_types: ['temporary-promotion'],
       work_schedules: ['full-time'],
       clearances: ['q', 'top-secret'],
+      supervisory: false,
+      travel_max: '25',
+      service_types: ['senior-executive', 'excepted'],
       opened_since: '2026-12-01',
       closes_by: '2027-02-01',
       sort: 'closing_soon',
@@ -314,6 +346,9 @@ describe('inputs', () => {
       appointment_types: [''],
       work_schedules: '',
       clearances: null,
+      supervisory: null,
+      travel_max: ' ',
+      service_types: [''],
       opened_since: '',
       closes_by: ' ',
       sort: '',
@@ -344,10 +379,74 @@ describe('inputs', () => {
     [{ appointment_types: 'Term, detail' }, { appointment_types: ['term', 'detail'] }],
     [{ work_schedules: 'Part Time' }, { work_schedules: ['part-time'] }],
     [{ clearances: 'SCI,secret' }, { clearances: ['sci', 'secret'] }],
+    [
+      { service_types: 'Competitive Service, SES' },
+      { service_types: ['competitive', 'senior-executive'] },
+    ],
+    [
+      { service_types: ['Senior Executive', 'Senior Executive Service'] },
+      { service_types: ['senior-executive'] },
+    ],
+    [
+      { agencies: 'BIT, PPB; Harbor Lights Administration' },
+      {
+        agencies: [
+          'QXTB Bureau of Imaginary Tides',
+          'ZP00 Pretend Postal Board',
+          'QXHB Harbor Lights Administration',
+        ],
+      },
+    ],
+    [{ city: 'Astoria, OR; Reykjavik' }, { city: ['Astoria, OR', 'Reykjavik'] }],
   ])('read %o as the list it means', async (input, lists) => {
     await hold(listed({}));
     expect((await search(input)).applied).toMatchObject(lists);
   });
+
+  it('take every list back as the text prints it', async () => {
+    await hold(listed({}));
+    const lists = {
+      hiring_paths: ['public', 'vet', 'fed-transition'],
+      series: ['1550', '0610'],
+      agencies: ['BIT', 'PPB'],
+      states: ['OR', 'DC'],
+      city: ['Astoria, OR', 'Pentagon, Arlington'],
+      appointment_types: ['term', 'temporary-promotion'],
+      work_schedules: ['full-time', 'job-sharing'],
+      clearances: ['q', 'top-secret'],
+      service_types: ['excepted', 'senior-executive'],
+    };
+    const result = await call(lists);
+    const { applied } = dataOf<Data>(result);
+    const printed = Object.fromEntries(
+      Object.keys(lists).map((name) => {
+        const [, text = ''] = plainText(result).match(new RegExp(`^- ${name}: (.+)$`, 'm')) ?? [];
+        expect(text, name).toContain('; ');
+        return [name, text];
+      }),
+    );
+    expect(printed.series).toBe('1550 Computer Science; 0610 Nurse');
+    expect((await search(printed)).applied).toEqual(applied);
+  });
+
+  it.each<[Arguments, (string | number)[]]>([
+    [{ keywords: '***' }, ['keywords']],
+    [{ country: '--' }, ['country']],
+    [{ city: '?!' }, ['city']],
+    [{ city: ['Astoria', '*'] }, ['city', 1]],
+  ])(
+    'refuse words with nothing to compare, instead of finding every job: %o',
+    async (input, path) => {
+      const message =
+        'There is no letter or digit here to look for. Give a word, or leave this out to search without it.';
+      const error = await failed(input);
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.InvalidParams,
+        data: { reason: 'invalid_arguments', issues: [{ path, message }] },
+      });
+      expect(error.message).toContain(`${path.join('.')}: ${message}`);
+    },
+  );
 
   it.each<[string, Arguments, string]>([
     ['the internal path', { hiring_paths: ['fed-internal-search'] }, 'hiring_paths'],
@@ -390,6 +489,32 @@ describe('inputs', () => {
     }
   });
 
+  it.each<[unknown, string]>([
+    ['Not required', 'not-required'],
+    ['none', 'not-required'],
+    ['no travel', 'not-required'],
+    ['0', 'not-required'],
+    [0, 'not-required'],
+    ['Occasional travel', 'occasional'],
+    ['25% or less', '25'],
+    ['25%', '25'],
+    [25, '25'],
+    ['50% or less', '50'],
+    [75, '75'],
+  ])('take %j for the most travel as %s', async (sent, travel_max) => {
+    await hold(listed({}));
+    expect((await search({ travel_max: sent })).applied).toMatchObject({ travel_max });
+  });
+
+  it.each(['76% or greater', '50% or greater', 30, '30', 100, true])(
+    'list the levels when the most travel is %j',
+    async (travel_max) => {
+      const { message } = await failed({ travel_max });
+      expect(message).toContain('travel_max: ');
+      expect(message).toContain('"not-required"|"occasional"|"25"|"50"|"75"');
+    },
+  );
+
   it.each([
     'fed-internal-search',
     'Fed Internal Search',
@@ -427,6 +552,16 @@ describe('inputs', () => {
     expect(schema.properties?.sort).toMatchObject({
       enum: ['newest', 'closing_soon', 'salary'],
       default: 'newest',
+    });
+    expect(schema.properties?.supervisory).toMatchObject({ type: 'boolean' });
+    expect(schema.properties?.supervisory).not.toHaveProperty('default');
+    expect(schema.properties?.travel_max).toMatchObject({
+      type: 'string',
+      enum: ['not-required', 'occasional', '25', '50', '75'],
+    });
+    expect(schema.properties?.service_types).toMatchObject({
+      type: 'array',
+      items: { enum: ['competitive', 'excepted', 'senior-executive'] },
     });
   });
 });
@@ -480,6 +615,65 @@ describe('matching', () => {
     expect(unfiltered?.locations).toHaveLength(5);
   });
 
+  it('finds the jobs in any of several cities, on both surfaces', async () => {
+    const inCities = (...cities: string[]) => ({
+      positionlocations: cities.map((city) => location(city, 'Washington')),
+    });
+    await hold(
+      listed(
+        inCities('Olympia'),
+        inCities('Bellevue', 'Everett', 'Kent', 'Lacey', 'Renton', 'Seattle', 'Tacoma'),
+        inCities('Tacoma'),
+        inCities('Yakima'),
+      ),
+    );
+    const result = await call({ city: ['Seattle', 'Tacoma', 'Tacomma'] });
+    const data = dataOf<Data>(result);
+    expect(numbersOf(data)).toEqual([at(1), at(2)]);
+    expect(data.announcements[0]?.locations.slice(0, 3)).toEqual([
+      'Seattle, Washington',
+      'Tacoma, Washington',
+      'Bellevue, Washington',
+    ]);
+    expect(data).toMatchObject({
+      applied: { city: ['Seattle', 'Tacoma', 'Tacomma'] },
+      notice: 'No announcement here lists the city "tacomma".',
+    });
+    const printed = plainText(result);
+    expect(printed).toContain('- city: Seattle; Tacoma; Tacomma');
+    expect(printed).toContain('No announcement here lists the city "tacomma".');
+
+    const one = await call({ city: ['Seattle'] });
+    expect(dataOf<Data>(one)).toMatchObject({ totalCount: 1, applied: { city: 'Seattle' } });
+    expect(plainText(one)).toMatch(/^- city: Seattle$/m);
+  });
+
+  it('narrows by supervisory status, travel, and service type, alone and together', async () => {
+    await hold(
+      listed(
+        onTerms('Y', 'Not required', 'Competitive'),
+        onTerms('N', 'Occasional travel', 'Excepted'),
+        onTerms('N', '25% or less', 'Competitive'),
+        onTerms('Y', '76% or greater', 'Senior Executive'),
+        {},
+      ),
+    );
+    const find = async (input: Arguments) => {
+      const data = await search(input);
+      return [numbersOf(data), data.could_not_compare];
+    };
+    expect(await find({ supervisory: true })).toEqual([[at(0), at(3)], { supervisory: 1 }]);
+    expect(await find({ supervisory: false })).toEqual([[at(1), at(2)], { supervisory: 1 }]);
+    expect(await find({ travel_max: 'none' })).toEqual([[at(0)], { travel: 1 }]);
+    expect(await find({ travel_max: 25 })).toEqual([[at(0), at(1), at(2)], { travel: 1 }]);
+    expect(await find({ service_types: 'SES' })).toEqual([[at(3)], { service_type: 1 }]);
+    expect(
+      await find({ supervisory: false, travel_max: '75', service_types: ['competitive', 'ses'] }),
+    ).toEqual([[at(2)], { supervisory: 1, travel: 1, service_type: 1 }]);
+    // Without them nothing is left out, not even the one that gives none of the three.
+    expect(await find({})).toEqual([[at(0), at(1), at(2), at(3), at(4)], undefined]);
+  });
+
   it('knows series and agencies by names that no record has', async () => {
     await hold(listed(inSeries('1360'), { hiringAgencyCode: 'QXHB' }, {}));
     expect(numbersOf(await search({ keywords: 'oceanography' }))).toEqual([at(0)]);
@@ -511,6 +705,9 @@ describe('the notice', () => {
     { grade_min: '10', pay_plan: 'WG', states: ['OR'] },
     { grade_min: 'WG-10', states: ['OR'] },
     { grade_min: '9', grade_max: '8', states: ['OR'] },
+    { pay_plan: 'WG', supervisory: true },
+    { pay_plan: 'GS', supervisory: false, travel_max: 'none' },
+    { supervisory: false, travel_max: 'none', service_types: 'SES' },
   ])('promises what the same call finds without the parameter: %o', async (input) => {
     const oregon = { positionlocations: [location('Astoria', 'Oregon')] };
     const graded = (payScale: string, grade: string) => ({
@@ -527,6 +724,17 @@ describe('the notice', () => {
         graded('GS', '12'),
         graded('GS', '13'),
         graded('GS', '14'),
+        ...[
+          ['Y', 'Not required', 'Senior Executive'],
+          ['Y', '25% or less', 'Senior Executive'],
+          ['N', '25% or less', 'Senior Executive'],
+          ['N', 'Not required', 'Excepted'],
+          ['N', 'Not required', 'Competitive'],
+        ].map(([supervisoryStatus, travelRequirement, serviceType]) => ({
+          supervisoryStatus,
+          travelRequirement,
+          serviceType,
+        })),
       ),
     );
     const { notice = '', totalCount } = await search(input);
@@ -538,6 +746,26 @@ describe('the notice', () => {
       const { [param]: _dropped, ...rest } = input;
       expect((await search(rest)).totalCount, phrase).toBe(Number(count));
     }
+  });
+
+  it('can name a false among the filters to drop, the one that frees the most first', async () => {
+    await hold(
+      listed(
+        onTerms('N', '50% or less', 'Excepted'),
+        onTerms('Y', 'Occasional travel', 'Excepted'),
+        onTerms('Y', 'Not required', 'Excepted'),
+        onTerms('Y', '25% or less', 'Excepted'),
+        onTerms('N', 'Not required', 'Competitive'),
+        onTerms('N', 'Not required', 'Senior Executive'),
+      ),
+    );
+    const input = { supervisory: false, travel_max: '25', service_types: ['excepted'] };
+    expect((await search(input)).notice).toBe(
+      'Nothing matched. Without supervisory, 3 match; without service_types, 2; without travel_max, 1.',
+    );
+    expect((await search({ ...input, travel_max: 'none', series: ['0610'] })).notice).toBe(
+      'Nothing matched, and no single filter is the cause; drop two or more.',
+    );
   });
 
   describe('about a grade in no pay plan', () => {
@@ -585,6 +813,68 @@ describe('the notice', () => {
       const data = await search(input);
       expect(data).not.toHaveProperty('could_not_compare');
       expect(data).not.toHaveProperty('notice');
+    });
+  });
+
+  describe('about a retired code', () => {
+    const retired = (own: string, Value: string, ParentCode = '') => ({
+      ...code({ Code: own, Value, ParentCode }),
+      IsDisabled: 'Yes',
+    });
+    beforeEach(() => {
+      codeLists.instead = (list) =>
+        list === 'agencysubelements'
+          ? json(
+              codeListBody([
+                ...AGENCIES,
+                retired('QXOL', 'Bureau of Whale Oil', 'QX'),
+                retired('RX', 'Old Sailors Homes'),
+              ]),
+            )
+          : undefined;
+    });
+    const LOOK_UP =
+      'usajobs_list_reference with topic agencies and parent QX lists the current agencies of the Department of Invented Affairs';
+    const RETIRED = `QXOL (Bureau of Whale Oil) is a retired code, so its announcements may be filed under a newer one. ${LOOK_UP}.`;
+
+    it('says where else to look, behind why nothing matched', async () => {
+      await hold(listed({ hiringAgencyCode: 'QXHB' }));
+      expect((await search({ agencies: ['Bureau of Whale Oil'] })).notice).toBe(
+        `Nothing matched. Without agencies, 1 matches. ${RETIRED}`,
+      );
+    });
+
+    it('says so on the first page alone when there are matches, and only of the retired one', async () => {
+      await hold(listed({ hiringAgencyCode: 'QXHB' }, { hiringAgencyCode: 'QXHB' }));
+      const input = { agencies: ['QXOL', 'QXHB'], limit: 1 };
+      const first = await search(input);
+      expect(first).toMatchObject({ totalCount: 2, notice: RETIRED });
+      expect(await search({ ...input, cursor: first.next_cursor })).not.toHaveProperty('notice');
+      expect(await search({ agencies: ['QXHB'] })).not.toHaveProperty('notice');
+    });
+
+    it('speaks of internal jobs for an employer', async () => {
+      await hold(listed({}));
+      expect((await search({ current_agency: 'QXOL' })).notice).toBe(
+        `QXOL (Bureau of Whale Oil) is a retired code, so its internal jobs may be filed under a newer one. ${LOOK_UP}; pass the current code as current_agency.`,
+      );
+    });
+
+    it('names a whole department only when no open job is in it', async () => {
+      await hold(listed({ hiringDepartmentCode: 'RX' }));
+      expect(await search({ agencies: ['RX'] })).not.toHaveProperty('notice');
+      // What is open there counts, not what the other filters leave of it.
+      const { notice, totalCount } = await search({ agencies: ['RX'], keywords: 'zebra' });
+      expect(totalCount).toBe(0);
+      expect(notice).not.toContain('retired');
+
+      vi.setSystemTime(NOON + 6 * HOUR + 1);
+      archive.records = listed({ hiringDepartmentCode: 'QX' });
+      await search();
+      await finishLoading();
+      expect((await search({ agencies: ['RX'] })).notice).toContain(
+        'RX (Old Sailors Homes) is a retired code',
+      );
     });
   });
 
@@ -714,6 +1004,67 @@ describe('cursors', () => {
       cursor,
     });
     expect(numbersOf(next)).toEqual([at(1), at(2)]);
+  });
+
+  describe('of a search by city', () => {
+    const inCity = (city: string) => ({ positionlocations: [location(city, 'Oregon')] });
+    const records = () => listed(...['Astoria', 'Bend', 'Astoria', 'Bend'].map(inCity));
+
+    it('hold for one city as text and as a list, and from version 0.1.1 on', async () => {
+      await hold(records());
+      const { next_cursor: cursor } = await search({ city: 'Astoria', limit: 1 });
+      // What 0.1.1 returns for this search.
+      expect(cursor).toBe(
+        'eyJ2IjoxLCJxIjoiOWI4ODkwNTlmYTdkOTIxNiIsImsiOiIyMDI2LTEyLTE0IiwiYyI6IjEwMDAifQ',
+      );
+      for (const city of ['Astoria', ['Astoria'], ['Astoria', 'Astoria'], 'Astoria;']) {
+        expect(numbersOf(await search({ city, cursor }))).toEqual([at(2)]);
+      }
+      const fromList = await search({ city: ['Astoria'], limit: 1 });
+      expect(fromList.next_cursor).toBe(cursor);
+    });
+
+    it('hold for the same cities in another order or form, and for no others', async () => {
+      await hold(records());
+      const { next_cursor: cursor } = await search({ city: ['Astoria', 'Bend'], limit: 1 });
+      for (const city of [['Bend', 'Astoria', 'Bend'], 'Bend; Astoria', '["Astoria","Bend"]']) {
+        expect(numbersOf(await search({ city, cursor }))).toEqual([at(1), at(2), at(3)]);
+      }
+      for (const city of ['Astoria', ['Astoria', 'Salem'], undefined]) {
+        expect(await failed({ city, cursor })).toMatchObject({
+          data: { reason: 'invalid_cursor' },
+        });
+      }
+    });
+  });
+
+  it('hold for the same terms in other words, and for no others', async () => {
+    const terms = {
+      supervisoryStatus: 'N',
+      travelRequirement: 'Not required',
+      serviceType: 'Excepted',
+    };
+    await hold(listed(terms, terms));
+    const input = { supervisory: false, travel_max: '25', service_types: ['excepted', 'ses'] };
+    const { next_cursor: cursor } = await search({ ...input, limit: 1 });
+    const same = {
+      supervisory: 'false',
+      travel_max: '25% or less',
+      service_types: 'Senior Executive, Excepted',
+    };
+    expect(numbersOf(await search({ ...same, cursor }))).toEqual([at(1)]);
+    for (const other of [
+      { supervisory: true },
+      { supervisory: undefined },
+      { travel_max: '50' },
+      { travel_max: undefined },
+      { service_types: ['excepted'] },
+      { service_types: undefined },
+    ]) {
+      expect(await failed({ ...input, ...other, cursor }), JSON.stringify(other)).toMatchObject({
+        data: { reason: 'invalid_cursor' },
+      });
+    }
   });
 
   it.each<[string, Arguments]>([
@@ -875,7 +1226,11 @@ describe('errors', () => {
       z.toJSONSchema(output),
       declared,
     ]);
-    expect([...new Set(written.match(/usajobs_\w+/g))]).toEqual(['usajobs_list_reference']);
+    // Neither of these has a gate.
+    expect([...new Set(written.match(/usajobs_\w+/g))].sort()).toEqual([
+      'usajobs_get_announcement',
+      'usajobs_list_reference',
+    ]);
   });
 
   it('come before anything is read', async () => {

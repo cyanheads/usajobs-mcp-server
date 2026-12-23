@@ -5,7 +5,12 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { matchesEveryWord, toWords } from '@/services/announcements/word-match.js';
+import {
+  matchesEveryWord,
+  spaceWords,
+  toWords,
+  wordTest,
+} from '@/services/announcements/word-match.js';
 
 describe('toWords', () => {
   it.each([
@@ -33,7 +38,18 @@ describe('toWords', () => {
   });
 });
 
-describe('matchesEveryWord', () => {
+/** One rule in two forms: for a text in words, and for one in a single piece. They have to agree. */
+function matches(query: readonly string[], text: readonly string[]): boolean {
+  const inWords = matchesEveryWord(query, text);
+  const spaced = spaceWords(text.join(' '));
+  expect(
+    query.every((word) => wordTest(word)(spaced)),
+    'in one piece',
+  ).toBe(inWords);
+  return inWords;
+}
+
+describe('matching words', () => {
   const text = ['cybersecurity', 'it', 'specialist', 'us'];
 
   it.each([
@@ -43,25 +59,43 @@ describe('matchesEveryWord', () => {
     ['a whole word of two letters', ['it'], true],
     ['one letter', ['i'], false],
     ['the end of a word', ['security'], false],
-    ['more than a word', ['specialists'], false],
+    ['the plural of a word', ['specialists'], true],
+    ['more than a word', ['specialistic'], false],
     ['all of several, in any order', ['spec', 'us', 'cyber'], true],
     ['all but one of several', ['cyber', 'nurse'], false],
     ['the same word twice', ['it', 'it'], true],
     ['no words', [], true],
-  ])('%s: %o is %j', (_, query, matches) => {
-    expect(matchesEveryWord(query, text)).toBe(matches);
+  ])('%s: %o is %j', (_, query, isMatch) => {
+    expect(matches(query, text)).toBe(isMatch);
+  });
+
+  it.each([
+    ['nurses', 'Nurse (ICU)', true],
+    ['park rangers', 'Supervisory Park Ranger', true],
+    ['secretaries', 'Secretary (OA)', true],
+    ['coaches', 'Athletic Coach', true],
+    // A plural in the text is found as it always was.
+    ['ranger', 'Rangers wanted', true],
+    // Only the whole singular: "sale" is the start of these words.
+    ['sales', 'Salem Vocational Center', false],
+    // Words that end in s without being a plural.
+    ['news', 'New York Harbor', false],
+    ['businesses', 'Small Business Adviser', true],
+    ['business', 'Busines Adviser', false],
+  ])('looks for %s in "%s": %j', (query, text, isMatch) => {
+    expect(matches(toWords(query), toWords(text))).toBe(isMatch);
   });
 
   it('tells it from items', () => {
-    expect(matchesEveryWord(toWords('IT'), toWords('Handler of small items'))).toBe(false);
-    expect(matchesEveryWord(toWords('IT'), toWords('Specialist (IT)'))).toBe(true);
+    expect(matches(toWords('IT'), toWords('Handler of small items'))).toBe(false);
+    expect(matches(toWords('IT'), toWords('Specialist (IT)'))).toBe(true);
   });
 
   it('finds no word in an empty text, however it was split', () => {
     for (const empty of [[], ''.split(' ')]) {
-      expect(matchesEveryWord(['it'], empty)).toBe(false);
-      expect(matchesEveryWord(['clerk'], empty)).toBe(false);
-      expect(matchesEveryWord([], empty)).toBe(true);
+      expect(matches(['it'], empty)).toBe(false);
+      expect(matches(['clerk'], empty)).toBe(false);
+      expect(matches([], empty)).toBe(true);
     }
   });
 });

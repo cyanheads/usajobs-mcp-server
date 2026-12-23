@@ -6,26 +6,29 @@
  */
 
 import type { Announcement, Place } from '../announcements/announcement.js';
-import {
-  countWithoutEach,
-  explainDefaultPlan,
-  filterRows,
-  type Relaxation,
-} from '../announcements/filter-rows.js';
+import { explainUnlistedCities } from '../announcements/city-notices.js';
+import { explainDefaultPlan, filterRows } from '../announcements/filter-rows.js';
 import {
   type AgencyTarget,
   type FilterQuery,
   judgeAgency,
   keywordFilter,
+  placeFilter,
   type Subject,
 } from '../announcements/filters.js';
+import { findWaysOut, suggestPlaceFilter } from '../announcements/keyword-advice.js';
 import { buildPlaceTest } from '../announcements/place-filter.js';
 import { rank } from '../announcements/rank.js';
 import { type RowPosition, type SortOrder, takePage } from '../announcements/row-order.js';
 import type { CodeNames } from '../reference/code-names.js';
 import { INTERNAL_PATH, PUBLIC_PATH } from '../reference/hiring-paths.js';
 import { isOpening } from './listing.js';
-import { explainNoMatches, explainRemote, PAST_THE_END } from './search-notices.js';
+import {
+  explainNoMatches,
+  explainOpenPlaces,
+  explainRemote,
+  PAST_THE_END,
+} from './search-notices.js';
 
 /** The value of `hiring_paths` that accepts every group. */
 export const ANY_PATH = 'any';
@@ -120,19 +123,36 @@ export function searchOpenings({
 
   const page = takePage(matches, query.sort, limit, after);
   const notices = matches.length > 0 ? explainRemote(query) : [];
+  const finished = { filtered, isWanted, names, query, rows: openings };
   if (after) {
     if (page.rows.length === 0) notices.push(PAST_THE_END);
   } else if (matches.length === 0) {
-    const relaxations: Relaxation[] = countWithoutEach(filtered, query, names, isWanted);
-    if (query.targeted_only) {
-      // Nothing that passed is wanted, so whatever is accepted was too wide.
-      relaxations.push({ param: 'targeted_only', count: filtered.passed.length - others.length });
-    }
+    const { relaxations, ...waysOut } = findWaysOut(finished);
+    // Nothing that passed is wanted, so whatever is accepted was too wide.
+    const tooWide = { param: 'targeted_only', count: filtered.passed.length - others.length };
     notices.push(
-      ...explainNoMatches({ isScoped, openings, others: others.length, query, relaxations }),
+      ...explainNoMatches({
+        ...waysOut,
+        isScoped,
+        openings,
+        others: others.length,
+        query,
+        relaxations: query.targeted_only ? [...relaxations, tooWide] : relaxations,
+      }),
+    );
+  } else {
+    notices.push(...suggestPlaceFilter(finished));
+  }
+  if (!after) {
+    // Those that also lack something else would stay out once the place is settled.
+    const missedOnPlace = new Set(filtered.nearMisses.get(placeFilter)?.filter(isWanted));
+    notices.push(
+      ...explainUnlistedCities(openings, query),
+      ...explainOpenPlaces(
+        filtered.unjudged.get('location')?.filter((row) => missedOnPlace.has(row)),
+      ),
     );
   }
-
   notices.push(...explainDefaultPlan(query, filtered.unjudged.get('grade')?.filter(isWanted)));
 
   const judgePlace = buildPlaceTest(query);

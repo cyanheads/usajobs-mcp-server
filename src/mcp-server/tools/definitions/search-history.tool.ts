@@ -1,6 +1,7 @@
 /**
- * @fileoverview `usajobs_search_history`: the announcements of an occupation or an agency that
- * opened in a past window, counted by year, outcome, and advertised pay, and listed.
+ * @fileoverview `usajobs_search_history`: the announcements of an occupation, an agency, or the
+ * whole government that opened in a past window, counted by year, outcome, and advertised pay,
+ * and listed.
  * @module mcp-server/tools/definitions/search-history.tool
  */
 
@@ -8,7 +9,11 @@ import { type Context, tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import type { ToolGates } from '../../../config/server-config.js';
 import { isOpenOn } from '../../../services/announcements/announcement.js';
-import { type FilterQuery, toArchiveScope } from '../../../services/announcements/filters.js';
+import {
+  type FilterQuery,
+  STATUSES,
+  toArchiveScope,
+} from '../../../services/announcements/filters.js';
 import {
   getCanvasBridge,
   type HistoryResult,
@@ -16,14 +21,18 @@ import {
 import { explainCoverage, explainTooBroad } from '../../../services/history/history-notices.js';
 import {
   type HistoryUnderway,
+  MAX_HISTORY_ANNOUNCEMENTS,
   readHistory,
   resolveDates,
   type WindowCount,
 } from '../../../services/history/history-plan.js';
+import { DEFAULT_CODES, DEFAULT_PAY_GROUPS } from '../../../services/history/history-summary.js';
 import { type HistoryMatches, searchHistory } from '../../../services/history/search-history.js';
 import { KEYWORDS_WITHOUT_NAMES } from '../../../services/openings/search-notices.js';
 import { getCodeLists } from '../../../services/reference/code-lists.js';
 import type { CodeNames } from '../../../services/reference/code-names.js';
+import { isSeriesGroup } from '../../../services/reference/series-codes.js';
+import { STATUS_ALIASES } from '../../../services/reference/statuses.js';
 import { Deadline } from '../../../services/usajobs/deadline.js';
 import { todayEastern } from '../../../services/usajobs/eastern-date.js';
 import { describeProgress } from '../../../services/windows/page-progress.js';
@@ -58,29 +67,31 @@ import {
 import {
   byParameter,
   explainFiledApart,
+  explainRetired,
   type FilterCodes,
+  isFiledIn,
   resolveFilterCodes,
   typedGrades,
 } from '../shared/filter-codes.js';
 import { filterFields } from '../shared/filter-fields.js';
-import { blankAsUnset } from '../shared/input-edges.js';
+import { blankAsUnset, choicesOrUnset } from '../shared/input-edges.js';
 import { renderTable } from '../shared/markdown-table.js';
-import { pageLimit } from '../shared/page-limit.js';
+import { pageLimit, rowCount } from '../shared/page-limit.js';
 
 const NAME = 'usajobs_search_history';
 const MAX_ROWS = 1000;
+const ALL_OF = new Intl.ListFormat('en-US', { type: 'conjunction' });
 
-const DESCRIPTION =
-  'Count and list federal job announcements opened in a past window, by occupational series, agency, or both: announcements a year, how they ended, advertised pay by grade, and the announcements themselves. Coverage starts in 2017. An announcement is not a position, and many statuses are never finalized, so canceled counts are a floor and hires cannot be counted.';
+const DESCRIPTION = `Count and list federal job announcements opened in a past window, for the occupational series, agencies, or both that you name, or for the whole government if you name neither: announcements a year, how they ended, advertised pay by grade, and the announcements themselves. Where there are more than ${MAX_HISTORY_ANNOUNCEMENTS.toLocaleString('en-US')}, it only counts them. Coverage is reliable from March 2017 on. An announcement is not a position, and many statuses are never finalized, so canceled counts are a floor and hires cannot be counted.`;
 const STAGING_DESCRIPTION =
   'The matching rows are also staged as SQL tables; the response names the dataset.';
 
 const filtersSchema = z.object({
   series: filterFields.series.describe(
-    `Occupational series, as four-digit codes or exact names: 2210, or Nurse. Give series, agencies, or both. Each series with each agency is one combination, as is each value when only one of the two is given, and a call takes ${MAX_SCOPE_PAIRS}.`,
+    `Occupational series, as four-digit codes or exact names: 2210, or Nurse. GS-2210 is read as 2210, in any pay plan. A group such as 0800 covers every series that begins with 08, and needs agencies beside it. Left out, every series counts. Each series with each agency is one combination, as is each value when only one of the two is given; beside a group, each agency is one, whatever series are named. A call takes ${MAX_SCOPE_PAIRS}.`,
   ),
   agencies: filterFields.agencies.describe(
-    'Hiring agencies or departments, as codes, acronyms, or names: VA, NASA, or Forest Service. A department covers all of its agencies. The few announcements published without an agency code are found only through their department.',
+    'Hiring agencies or departments, as codes, acronyms, or names: VA, NASA, or Forest Service. A department covers all of its agencies. The few announcements published without an agency code are found only through their department. Left out, every agency counts, so a call with neither series nor agencies covers the whole government.',
   ),
   opened_from: blankAsUnset(z.iso.date()).describe(
     'First day of the window, YYYY-MM-DD: an announcement counts if it opened in it. The default is January 1, three years before the year of opened_to.',
@@ -90,9 +101,13 @@ const filtersSchema = z.object({
   ),
   keywords: filterFields.keywords,
   states: filterFields.states,
+  city: filterFields.city,
   pay_plan: filterFields.pay_plan,
   grade_min: filterFields.grade_min,
   grade_max: filterFields.grade_max,
+  statuses: choicesOrUnset(STATUSES, STATUS_ALIASES).describe(
+    'How the announcements stand now, to list only the canceled ones, for example; one with any of them matches. The counts then cover only these, so leave it out to see what share was canceled. not-published = USAJOBS gives none.',
+  ),
 });
 
 type Filters = z.infer<typeof filtersSchema>;
@@ -104,14 +119,20 @@ const outputSchema = z.object({
   status: z
     .enum(['complete', 'too_broad'])
     .describe(
-      'complete: every announcement in the scope was read. The first page has all the counts, and a page asked for with cursor only announcements. too_broad: the scope holds too many to read, and only window_counts is given.',
+      'complete: every announcement in the scope was read. The first page has all the counts; a page requested with cursor has only announcements. too_broad: there are too many to read, and only window_counts is given.',
     ),
   window_counts: z
     .array(
       z
         .object({
-          agency_code: z.string().optional().describe('Code of the agency or department.'),
-          series_code: z.string().optional().describe('Four-digit occupational series.'),
+          agency_code: z
+            .string()
+            .optional()
+            .describe('Code of the agency or department. Left out when it counts every agency.'),
+          series_code: z
+            .string()
+            .optional()
+            .describe('Four-digit occupational series. Left out when it counts every series.'),
           opened_from: z.iso.date().describe('First day counted.'),
           opened_to: z.iso.date().describe('Last day counted.'),
           announcements: announcementCount,
@@ -120,7 +141,7 @@ const outputSchema = z.object({
     )
     .optional()
     .describe(
-      'How many announcements opened, before any other filter: one count for each combination of series and agency, or if there is only one, a count for each year where the window has 2 to 12 of them.',
+      'How many announcements opened, before any other filter: one count for each combination of series and agency, or for each agency when series has a group. With only one of these, or without series and agencies, it is one for each calendar year where the window has 2 to 12 of them.',
     ),
   announcements_read: z
     .int()
@@ -215,7 +236,7 @@ const outputSchema = z.object({
     )
     .optional()
     .describe(
-      'Pay as advertised, not as paid, in groups: the 40 with the most announcements. Those without pay are in none.',
+      `Pay as advertised, not as paid, in groups: those with the most announcements, ${DEFAULT_PAY_GROUPS} unless summary_limit says otherwise. Announcements without pay are in none.`,
     ),
   pay_group_count: z.int().optional().describe('How many pay groups there are in all.'),
   agencies: z
@@ -232,7 +253,9 @@ const outputSchema = z.object({
         .describe('One agency.'),
     )
     .optional()
-    .describe('The agencies the matches are from: the 10 with the most.'),
+    .describe(
+      `The agencies the matches are from: those with the most, ${DEFAULT_CODES} unless summary_limit says otherwise.`,
+    ),
   agency_count: z.int().optional().describe('How many agencies there are in all.'),
   series: z
     .array(
@@ -247,12 +270,12 @@ const outputSchema = z.object({
     )
     .optional()
     .describe(
-      'The series the matches are in: the 10 with the most. An announcement in several counts under each, so some may not have been asked for.',
+      `The series the matches are in: those with the most, ${DEFAULT_CODES} unless summary_limit says otherwise. An announcement in several counts under each, so some may not have been asked for.`,
     ),
   series_count: z.int().optional().describe('How many series there are in all.'),
   dataset: z
     .object({
-      name: z.string().describe('What to call the dataset by.'),
+      name: z.string().describe('Name of the dataset. The names of its tables start with it.'),
       tables: z
         .array(
           z
@@ -275,12 +298,13 @@ const outputSchema = z.object({
 
 type Output = z.infer<typeof outputSchema>;
 
-/** Builds the tool. The gates decide how it treats an oversized `limit` and whether it promises SQL tables. */
+/** Builds the tool. The gates decide how it treats an oversized limit and whether it promises SQL tables. */
 export function buildSearchHistoryTool({
   canvas,
   clampLimits,
 }: Pick<ToolGates, 'canvas' | 'clampLimits'>) {
   const pageSize = pageLimit({ cap: MAX_ROWS, clamp: clampLimits, rows: 'announcements' });
+  const summarySize = rowCount('summary_limit', { cap: MAX_ROWS, clamp: clampLimits });
 
   return tool(NAME, {
     description: canvas ? `${DESCRIPTION} ${STAGING_DESCRIPTION}` : DESCRIPTION,
@@ -288,7 +312,15 @@ export function buildSearchHistoryTool({
     sourceUrl:
       'https://github.com/cyanheads/usajobs-mcp-server/blob/main/src/mcp-server/tools/definitions/search-history.tool.ts',
 
-    input: filtersSchema.extend({ limit: pageSize.field, cursor: cursorField }),
+    input: filtersSchema.extend({
+      summary_limit: summarySize.field
+        .optional()
+        .describe(
+          `How many pay groups, agencies, and series the first page counts, ${MAX_ROWS} of each at most. Left out, it is the ${DEFAULT_PAY_GROUPS} largest pay groups and the ${DEFAULT_CODES} largest agencies and series.`,
+        ),
+      limit: pageSize.field,
+      cursor: cursorField,
+    }),
     output: outputSchema,
 
     enrichment: {
@@ -299,7 +331,9 @@ export function buildSearchHistoryTool({
         ),
       retrieved_at: z
         .string()
-        .describe('When the announcements were read from USAJOBS, or the oldest of them.'),
+        .describe(
+          'When the announcements were read from USAJOBS. If they were read at different times, the earliest.',
+        ),
       source: sourceField,
       applied: appliedField,
       notice: z.string().optional().describe('What to know about this result.'),
@@ -308,18 +342,18 @@ export function buildSearchHistoryTool({
 
     errors: [
       {
-        reason: 'scope_required',
-        code: JsonRpcErrorCode.ValidationError,
-        when: 'Neither series nor agencies is given.',
-        recovery:
-          'Add at least one series or agency; usajobs_list_reference with topic series or agencies finds the code.',
-        retryable: false,
-      },
-      {
         reason: 'too_many_scopes',
         code: JsonRpcErrorCode.ValidationError,
         when: 'The series and agencies make more than five combinations.',
         recovery: 'Split the request into calls of at most five series-agency combinations each.',
+        retryable: false,
+      },
+      {
+        reason: 'scope_required',
+        code: JsonRpcErrorCode.ValidationError,
+        when: 'series has a group, such as 0800, and agencies is left out.',
+        recovery:
+          'Add an agency to agencies, or name up to five single series in place of the group; usajobs_list_reference with topic series and the group as filter lists them.',
         retryable: false,
       },
       {
@@ -393,9 +427,9 @@ export function buildSearchHistoryTool({
       {
         reason: 'history_incomplete',
         code: JsonRpcErrorCode.Timeout,
-        when: 'Reading the announcements takes longer than this call has. What arrived is kept.',
+        when: 'Counting or reading the announcements takes longer than this call has. What arrived is kept.',
         recovery:
-          'Repeat the same call now; pages already read are kept for 15 minutes, so it continues where this one stopped.',
+          'Repeat the same call now; what has arrived is kept for 15 minutes, so it continues where this one stopped.',
         retryable: true,
       },
       {
@@ -403,17 +437,13 @@ export function buildSearchHistoryTool({
         code: JsonRpcErrorCode.ServiceUnavailable,
         when: 'USAJOBS did not send the announcements, or a code list needed to understand an input.',
         recovery:
-          'Wait about a minute, then repeat the same call; USAJOBS is slow or not answering, and pages already read are kept for 15 minutes.',
+          'Wait about a minute, then repeat the same call; USAJOBS is slow or not answering, and what has arrived is kept for 15 minutes.',
         retryable: true,
         thrownBy: 'service',
       },
     ],
 
-    async handler({ cursor, limit, ...filters }, ctx) {
-      if (!filters.series && !filters.agencies) {
-        throw ctx.fail('scope_required', 'A history search needs a series or an agency.');
-      }
-
+    async handler({ cursor, limit, summary_limit: summaryLimit, ...filters }, ctx) {
       using deadline = new Deadline(ctx.signal);
       const codes = await resolveFilterCodes(filters, {
         deadline,
@@ -438,6 +468,13 @@ export function buildSearchHistoryTool({
         );
       }
       const pairs = toPairs(codes);
+      const groups = bare.series?.filter(isSeriesGroup) ?? [];
+      if (!pairs) {
+        throw ctx.fail(
+          'scope_required',
+          `USAJOBS can't be asked for a group of series by itself, so ${ALL_OF.format(groups)} ${groups.length > 1 ? 'need an agency beside them' : 'needs an agency beside it'}.`,
+        );
+      }
       if (pairs.length > MAX_SCOPE_PAIRS) {
         throw ctx.fail(
           'too_many_scopes',
@@ -454,32 +491,57 @@ export function buildSearchHistoryTool({
         throw ctx.fail('history_incomplete', ...describeUnderway(history));
       }
       const retrievedAt = new Date(history.readAt).toISOString();
-      const applied = toApplied({
-        ...named,
-        opened_from: openedFrom,
-        opened_to: openedTo,
-        keywords: filters.keywords,
-      });
+      const { city, keywords, statuses } = filters;
+      const window = { opened_from: openedFrom, opened_to: openedTo };
+      // With a group the agencies are read whole, so the series are left to what follows the read.
+      const unreadSeries = groups.length > 0 ? bare.series : undefined;
+      const applied = toApplied(
+        history.state === 'too_broad'
+          ? // Counts are made without the other filters, whatever the caller sent.
+            {
+              series: unreadSeries ? undefined : named.series,
+              agencies: named.agencies,
+              ...window,
+            }
+          : { ...named, ...window, keywords, city, statuses },
+      );
       ctx.enrich({ applied, retrieved_at: retrievedAt, source: SOURCE });
-      const scopeNotices = [...explainCoverage(dates), ...explainFiledApart(codes)];
+      // Whatever the other filters make of them. A count of none is no announcement.
+      const inScope =
+        history.state === 'complete'
+          ? history.rows
+          : history.counts.filter(({ announcements }) => announcements > 0);
+      const scopeNotices = [
+        ...explainCoverage(dates),
+        ...explainFiledApart(codes),
+        ...explainRetired(codes, isFiledIn(inScope)),
+      ];
 
       if (history.state === 'too_broad') {
         const total = history.counts.reduce((sum, { announcements }) => sum + announcements, 0);
         ctx.enrich.total(total);
-        ctx.enrich.notice([explainTooBroad(total, pairs), ...scopeNotices].join(' '));
+        const ignored = [...(unreadSeries ? ['series'] : []), ...namesOfUnread(filters)];
+        const notice = explainTooBroad(total, pairs, ignored);
+        ctx.enrich.notice([notice, ...scopeNotices].join(' '));
         const counts = history.counts.map(toWindowCount);
         return { status: 'too_broad' as const, window_counts: counts, announcements: [] };
       }
 
       const page = pageSize.apply(limit);
+      // Later pages have no counts to lengthen.
+      const summary =
+        after || summaryLimit === undefined ? undefined : summarySize.apply(summaryLimit);
       const lacksNames = filters.keywords !== undefined && !names.hasNames;
       const result = searchHistory({
         after: after?.position,
         dates,
         limit: page.limit,
         names,
+        pairs,
         query: toFilterQuery(filters, codes),
         read: history,
+        series: unreadSeries,
+        summaryLimit: summary?.limit,
       });
       const { matches } = result;
       ctx.enrich.total(matches.length);
@@ -489,6 +551,7 @@ export function buildSearchHistoryTool({
         : await stageMatches({ names, retrievedAt, rows: matches, scope: applied }, ctx);
       const notices = [
         page.notice,
+        summary?.notice,
         lacksNames ? KEYWORDS_WITHOUT_NAMES : undefined,
         ...result.notices,
         ...(after ? [] : scopeNotices),
@@ -514,21 +577,32 @@ export function buildSearchHistoryTool({
 /** The tool as it is by default. `lint:mcp` checks exported definitions, not what builds them. */
 export const searchHistoryTool = buildSearchHistoryTool({ canvas: true, clampLimits: true });
 
-/** The archive queries for the call. No group of agencies gets here, since they were refused. */
-function toPairs({ agencies = [], series = [] }: FilterCodes): ScopePair[] {
+/**
+ * The archive queries for the call, none when it covers the whole government, and undefined when
+ * its series have a group and no agency to read it from. No group of agencies gets here, since
+ * they were refused.
+ */
+function toPairs({ agencies = [], series = [] }: FilterCodes): ScopePair[] | undefined {
   return toScopePairs(
     series.map(({ code }) => code),
     agencies.flatMap(({ target }) => toArchiveScope(target) ?? []),
   );
 }
 
-/** The filters that are applied after reading. The archive has applied the others. */
+/** The filters that are applied after reading, without the series, which are kept apart if they are. */
 function toFilterQuery(filters: Filters, codes: FilterCodes): FilterQuery {
   return {
     keywords: filters.keywords,
     states: codes.states?.map(({ label }) => label),
+    city: filters.city,
+    statuses: filters.statuses,
     ...typedGrades(filters, codes),
   };
+}
+
+/** The parameters the caller sent that say nothing until the announcements are read, series aside. */
+function namesOfUnread({ agencies, opened_from, opened_to, series, ...others }: Filters): string[] {
+  return Object.entries(others).flatMap(([name, value]) => (value === undefined ? [] : [name]));
 }
 
 /** The page's announcements as rows. A place filter's locations come first in each. */
@@ -544,7 +618,14 @@ function toRows({ isWantedPlace, rows }: HistoryMatches, names: CodeNames) {
 function describeUnderway(
   underway: HistoryUnderway,
 ): [message: string, data: Record<string, unknown>] {
-  const { pagesRead, pagesTotal } = underway;
+  const { pagesRead, pagesTotal, years } = underway;
+  if (years) {
+    const { counted, total } = years;
+    return [
+      `USAJOBS did not send all of these counts in time: ${counted} of ${total} years are in.`,
+      { years_counted: counted, years_total: total },
+    ];
+  }
   return [
     `USAJOBS did not send all of these announcements in time: ${describeProgress(underway)}.`,
     { pages_read: pagesRead, ...(pagesTotal !== undefined && { pages_total: pagesTotal }) },
@@ -595,8 +676,8 @@ function render(output: Output): string {
     renderFacts({ Status: status }),
     counts &&
       renderTable('Announcements opened', counts, {
-        Agency: ({ agency_code }) => agency_code,
-        Series: ({ series_code }) => series_code,
+        Agency: ({ agency_code }) => agency_code ?? 'all',
+        Series: ({ series_code }) => series_code ?? 'all',
         From: ({ opened_from }) => opened_from,
         To: ({ opened_to }) => opened_to,
         Announcements: ({ announcements }) => announcements,

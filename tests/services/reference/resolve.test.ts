@@ -17,6 +17,7 @@ import {
   resolveSeries,
   resolveState,
 } from '@/services/reference/resolve.js';
+import { seriesIn } from '@/services/reference/series-codes.js';
 import { US_STATES } from '@/services/reference/us-states.js';
 
 type Row = [code: string, label: string, more?: Partial<CodeEntry>];
@@ -337,8 +338,14 @@ describe('a series', () => {
     });
   });
 
-  it.each(['9999', '03430', '34', '0', 'nurses'])('is not guessed from %s', (input) => {
+  it.each(['9999', '03430', '34', '0'])('is not guessed from %s', (input) => {
     expect(missOf(resolveSeries(input, SERIES))).toMatchObject({ ambiguous: false, total: 0 });
+  });
+
+  it('is offered for its plural, not taken', () => {
+    const miss = missOf(resolveSeries('nurses', SERIES));
+    expect(miss.ambiguous).toBe(false);
+    expect(miss.candidates[0]).toEqual({ code: '0610', label: 'Nurse' });
   });
 
   it('is suggested by the titles of open jobs first, then by name, each once', () => {
@@ -354,12 +361,194 @@ describe('a series', () => {
     expect(offered(resolveSeries('Cyber!', SERIES))).toEqual(['2230']);
   });
 
+  it.each([
+    [
+      'a pay plan in front',
+      ['GS-2210', 'GS 2210', 'gs2210', 'WG\u{2013}2210', '(GS) 2210'],
+      '2210',
+    ],
+    ['one, without the leading zero', ['GS-343', 'gs343', 'GS-0343'], '0343'],
+    ['words that only say what it is', ['2210 series', 'Series: 2210', 'the 2210s'], '2210'],
+    ['other such words', ['occupational series 2210', 'job code #2210', '2210 occupation'], '2210'],
+    ['both', ['the GS-2210 series', 'series GS 2210', 'GS series 2210'], '2210'],
+    [
+      'any of these and its name',
+      ['GS-343 Management & Program Analysis', 'series 0343 Management and Program Analysis'],
+      '0343',
+    ],
+    ['those for a retired one', ['GS-2221', '2221 series'], '2221'],
+  ])('is found by its code with %s: %o', (_, inputs, code) => {
+    for (const input of inputs) {
+      expect(codeOf(resolveSeries(input, SERIES)), input).toBe(code);
+    }
+  });
+
+  it.each([
+    ['GS-2210-12', ['2210']],
+    ['2210 GS-12', ['2210']],
+    ['WG/WL-2210', ['2210']],
+    ['2210/0343', ['2210', '0343']],
+    // A retired one is known by its code, and isn't offered.
+    ['2221/2210', ['2210']],
+    ['343 Budgeting', ['0343']],
+    ['03430-2210', ['2210']],
+  ])('is offered first, not taken, where the text says more: %s', (input, codes) => {
+    const miss = missOf(resolveSeries(input, SERIES));
+    expect(miss.ambiguous).toBe(false);
+    expect(offered(resolveSeries(input, SERIES)).slice(0, codes.length)).toEqual(codes);
+    // Ahead of what titles suggest, too.
+    expect(offered(resolveSeries(input, SERIES, () => ['0610']))[0]).toBe(codes[0]);
+  });
+
+  it.each([
+    'GS-12',
+    'gs12',
+    'GS 9',
+    'GS-09/11',
+    'GS-12 to GS-13',
+    'WG-10 and 11',
+    'grade 12',
+    '12',
+  ])('is none for %s, which is a grade, and nothing is suggested for it', (input) => {
+    const fromTitles = () => {
+      throw new Error('Asked for titles');
+    };
+    expect(resolveSeries(input, SERIES, fromTitles)).toEqual({
+      resolved: false,
+      kind: 'series',
+      input,
+      ambiguous: false,
+      candidates: [],
+      total: 0,
+      isGrade: true,
+    });
+  });
+
+  it.each(['GS', 'nurse 12', 'zebra', '9999', 'GS-2210-12', '***'])(
+    'is missed for %s without a word about grades',
+    (input) => {
+      expect(missOf(resolveSeries(input, SERIES))).not.toHaveProperty('isGrade');
+    },
+  );
+
   it('needs no titles when it is known, or known to be ambiguous', () => {
     const fromTitles = () => {
       throw new Error('Asked for titles');
     };
     expect(codeOf(resolveSeries('2210', SERIES, fromTitles))).toBe('2210');
     expect(offered(resolveSeries('Electrician', SERIES, fromTitles))).toEqual(['2805', '9940']);
+  });
+});
+
+describe('a group of series', () => {
+  const LIST = listOf(
+    ['0007', 'Lighthouse Keeping'],
+    ['0610', 'Nurse'],
+    ['0801', 'General Tinkering'],
+    ['0810', 'Bridge Dreaming'],
+    ['0830', 'Steam Dreaming', RETIRED],
+    ['0899', 'Tinkering Student Trainee'],
+    ['2210', 'Information Technology Management'],
+    ['2301', 'Whale Oil Sales', RETIRED],
+    ['2305', 'Whale Oil Delivery', RETIRED],
+    ['8999', 'Kite Overhaul', RETIRED],
+  );
+  const entryOf = (input: string, list = LIST) => {
+    const resolution = resolveSeries(input, list);
+    if (!resolution.resolved) throw new Error(describeMiss(resolution));
+    return resolution.entry;
+  };
+
+  it.each([
+    ['its code', ['0800', '800', ' 0800 ', '#0800']],
+    ['its code as a plural', ['0800s', '800s', 'the 0800s', "0800's", '0800\u{2019}s']],
+    ['a pattern', ['08xx', '08XX', '8xx', 'the 08xx', '08xxs']],
+    ['a pay plan in front', ['GS-0800', 'GS 0800', 'gs0800', 'GS-800', 'GS-08xx', 'gs08xx']],
+    [
+      'words that only say what it is',
+      ['0800 series', 'series 0800', 'the 0800 group', 'Group 0800', '0800 job family'],
+    ],
+    ['other such words', ['all 0800 series', '0800 jobs', '0800 occupations', '0800 codes']],
+    ['all of these at once', ['all the GS-0800s jobs', 'the GS-08xx series']],
+    ['the text that applied prints', ['0800 Group of 3 series', '0800 group of 3 series']],
+    [
+      'that text with the count of another day',
+      ['0800 Group of 1 series', '0800 Group of 45 series'],
+    ],
+  ])('is found by %s: %o', (_, inputs) => {
+    for (const input of inputs) {
+      expect(entryOf(input), input).toEqual({
+        code: '0800',
+        label: 'Group of 3 series',
+        active: true,
+      });
+    }
+  });
+
+  it('has the series whose first two digits are its own, whatever they are listed under', () => {
+    expect(entryOf('8900')).toEqual({ code: '8900', label: 'Group of 1 series', active: true });
+    expect(missOf(resolveSeries('8800', LIST))).toMatchObject({ total: 0 });
+  });
+
+  it('is in use even when every series in it is retired', () => {
+    expect(entryOf('2300')).toEqual({ code: '2300', label: 'Group of 2 series', active: true });
+  });
+
+  it('is found by 0000 and 000, but not by 0 or 00, which are no code', () => {
+    expect(entryOf('0000')).toEqual({ code: '0000', label: 'Group of 1 series', active: true });
+    expect(codeOf(resolveSeries('000', LIST))).toBe('0000');
+    for (const input of ['0', '00', '08', '8']) {
+      expect(missOf(resolveSeries(input, LIST)), input).toMatchObject({ isGrade: true, total: 0 });
+    }
+  });
+
+  it.each(['9800', '98xx', 'GS-9800', '9800 Group of 3 series', '08000', '0800x', '0x', '8x'])(
+    'is not made of %s, and nothing is offered for it',
+    (input) => {
+      const miss = missOf(resolveSeries(input, LIST));
+      expect(miss).toMatchObject({ ambiguous: false, candidates: [], total: 0 });
+      expect(miss).not.toHaveProperty('isGrade');
+    },
+  );
+
+  it.each([
+    ['0800 Engineering', ['0800']],
+    ['GS-0800-12', ['0800']],
+    ['0800 Group of three series', ['0800']],
+    ['2210 Group of 3 series', ['2210']],
+    ['0800 and 2200', ['0800', '2200']],
+    // A range over a group means the group, whether or not its ends are series.
+    ['0801-0899', ['0801', '0899', '0800']],
+    ['0800-0899', ['0800', '0899']],
+    ['0802 to 0898', ['0800']],
+    ['0801/0830', ['0801', '0800']],
+    // Two of one group and one of another.
+    ['0801 2210 0810', ['0801', '2210', '0810', '0800']],
+  ])('is offered first, not taken, where the text says more: %s', (input, codes) => {
+    const miss = missOf(resolveSeries(input, LIST));
+    expect(miss.ambiguous).toBe(false);
+    expect(offered(resolveSeries(input, LIST)).slice(0, codes.length)).toEqual(codes);
+    expect(offered(resolveSeries(input, LIST, () => ['0610']))[0]).toBe(codes[0]);
+  });
+
+  it.each(['0801 0801', '0801-12', '0801/2210'])(
+    'is not offered for %s, which has one code of it',
+    (input) => {
+      expect(offered(resolveSeries(input, LIST))).not.toContain('0800');
+    },
+  );
+
+  it('reads as one in the message of a miss', () => {
+    expect(describeMiss(missOf(resolveSeries('0800 Bookbinding', LIST)))).toBe(
+      'No series matches "0800 Bookbinding". Closest: 0800 Group of 3 series.',
+    );
+  });
+
+  it('lists the series in use in code order, and the retired ones only when there are no others', () => {
+    const codesIn = (group: string) => seriesIn(group, LIST).map(({ code }) => code);
+    expect(codesIn('0800')).toEqual(['0801', '0810', '0899']);
+    expect(codesIn('2300')).toEqual(['2301', '2305']);
+    expect(codesIn('9800')).toEqual([]);
   });
 });
 

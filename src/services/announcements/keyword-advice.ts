@@ -1,0 +1,286 @@
+/**
+ * @fileoverview What a search says about its keywords, which all have to match: which one of them
+ * leaves nothing, what each finds alone, and which is a place that has a filter of its own. Every
+ * count is that of a call the caller can make.
+ * @module services/announcements/keyword-advice
+ */
+
+import type { CodeNames } from '../reference/code-names.js';
+import { stateNamed } from '../reference/resolve.js';
+import type { Announcement } from './announcement.js';
+import {
+  countWithoutEach,
+  type FilteredRows,
+  MAX_NAMED,
+  matching,
+  type Relaxation,
+} from './filter-rows.js';
+import { type FilterQuery, keywordFilter, keywordMatcher } from './filters.js';
+import { buildPlaceTest, type NamedPlace, placeNamer } from './place-filter.js';
+import { spaceWords, toWords } from './word-match.js';
+
+const ANY_OF = new Intl.ListFormat('en-US', { type: 'disjunction' });
+
+/** The longest name of a place that is looked for, in words. Those of cities reach six. */
+const MAX_NAME_WORDS = 8;
+
+/** Words that mean something only together, beside the names of places. */
+const PHRASE = /^(?:entry level|full time|part time|gs(?: \d{1,2})+)$/;
+
+/** Words that lead up to a place, and are no use without it. */
+const LEADS: ReadonlySet<string> = new Set(['at', 'in', 'near']);
+
+/** Codes of states that stand for something else when no city is in front: words, and Veterans Affairs. */
+const UNLIKELY_STATES: ReadonlySet<string> = new Set(['as', 'in', 'me', 'or', 'va']);
+
+/** A search that has run, for what there is to say about it. */
+export interface FinishedSearch {
+  readonly filtered: FilteredRows;
+  /** Whether an announcement counts, for conditions that are not filters. Without it, all do. */
+  readonly isWanted?: (row: Announcement) => boolean;
+  readonly names: CodeNames;
+  readonly query: FilterQuery;
+  /** Every announcement that was searched, before any filter. */
+  readonly rows: readonly Announcement[];
+}
+
+/** What a search that found nothing can drop or change. */
+export interface WaysOut {
+  /** A sentence that goes right behind the counts of `relaxations`: a place, or what each keyword finds alone. */
+  readonly alternative?: string | undefined;
+  /** What dropping each filter would find, with each of several keywords in place of all of them. */
+  readonly relaxations: readonly Relaxation[];
+  /** Names the keywords that nothing searched has. */
+  readonly unused?: string | undefined;
+}
+
+/**
+ * Finds what keeps a search empty. If leaving out one of several keywords is enough, each of those
+ * that is takes the place of `keywords` among the counts, and one that is a place comes with the
+ * filter for it. Otherwise it gives what each keyword finds alone.
+ */
+export function findWaysOut(search: FinishedSearch): WaysOut {
+  const { filtered, isWanted, names, query, rows } = search;
+  const relaxations = countWithoutEach(filtered, query, names, isWanted);
+  const parts = splitKeywords(search);
+  if (parts.length === 0) return { relaxations };
+
+  const { tallies, unseen } = tallyKeywords(search, parts);
+  const place = suggestPlace(search, tallies);
+  const isBlamed = tallies.length > 1 && tallies.some(({ freed }) => freed.length > 0);
+  // Without any that finds something, the count without all of them says more.
+  const isApart = isBlamed || (tallies.length > 1 && tallies.some(({ alone }) => alone > 0));
+  return {
+    relaxations: isApart
+      ? [
+          ...relaxations.filter(({ param }) => param !== 'keywords'),
+          ...tallies.map(({ freed, part }) => ({ param: quote(part.label), count: freed.length })),
+        ]
+      : relaxations,
+    // What has every keyword and is not wanted has the answer elsewhere, in `limited_to_others`.
+    alternative:
+      place ?? (isBlamed || filtered.passed.length > 0 ? undefined : describeAlone(tallies)),
+    // The count without a lone keyword already says that it is to blame.
+    unused:
+      isBlamed || place || rows.length === 0 || countWords(parts) === 1
+        ? undefined
+        : describeUnused(rows, unseen, names),
+  };
+}
+
+/**
+ * For a search that found something: says how to find more when one of its keywords is a place.
+ * Some offices have a place in their names, so such a search ends with a few of the jobs there.
+ * Says nothing to a caller who gave the name of such an office, and so wants those few.
+ */
+export function suggestPlaceFilter(search: FinishedSearch): string[] {
+  const parts = splitKeywords(search);
+  if (!parts.some(({ place }) => place)) return [];
+  const { tallies } = tallyKeywords(search, parts);
+  const place = suggestPlace(
+    search,
+    tallies.filter(({ part }) => part.place && !isInOfficeName(part, parts, search)),
+  );
+  return place === undefined ? [] : [place];
+}
+
+/**
+ * Whether a match's office or agency is named with this part and two of the words typed around
+ * it. One is not enough: a nurse who asks for "va new york" wants any job there, and an office
+ * is called "VA New York Harbor".
+ */
+function isInOfficeName(
+  part: KeywordPart,
+  parts: readonly KeywordPart[],
+  { filtered: { passed }, isWanted = () => true }: FinishedSearch,
+): boolean {
+  const typed = parts.flatMap(({ words }) => words);
+  const start = parts.slice(0, parts.indexOf(part)).flatMap(({ words }) => words).length;
+  const end = start + part.words.length;
+  const phrases = [0, 1, 2]
+    .filter((before) => start >= before && end + 2 - before <= typed.length)
+    .map((before) => spaceWords(typed.slice(start - before, end + 2 - before).join(' ')));
+  if (phrases.length === 0) return false;
+  return passed.some(
+    (row) =>
+      isWanted(row) &&
+      [row.organization, row.agencyName].some((name = '') => {
+        const spaced = spaceWords(toWords(name).join(' '));
+        return phrases.some((phrase) => spaced.includes(phrase));
+      }),
+  );
+}
+
+/** Keywords that are left out together: a place, a phrase, or what was typed without a space. */
+interface KeywordPart {
+  /** As it is compared. Notices are not escaped, and this holds nothing but letters, digits, and spaces. */
+  readonly label: string;
+  readonly place?: NamedPlace | undefined;
+  readonly words: readonly string[];
+}
+
+const countWords = (parts: readonly KeywordPart[]) =>
+  new Set(parts.flatMap(({ words }) => words)).size;
+
+/** Takes keywords apart, each part once, in the order typed. */
+function splitKeywords({ query: { keywords = '' }, rows }: FinishedSearch): KeywordPart[] {
+  const typed = keywords
+    .split(/[\s,;]+/u)
+    .map(toWords)
+    .filter((words) => words.length > 0);
+  if (typed.length === 0) return [];
+  const nameOf = placeNamer(rows.flatMap(({ locations }) => locations));
+  const parts = new Map<string, KeywordPart>();
+  for (let start = 0; start < typed.length; ) {
+    const { end, place } = takePart(typed, start, nameOf);
+    const words = typed.slice(start, end).flat();
+    const label = words.join(' ');
+    if (!parts.has(label)) parts.set(label, { label, place, words });
+    start = end;
+  }
+  return [...parts.values()];
+}
+
+/** The longest part that starts here. */
+function takePart(
+  typed: readonly (readonly string[])[],
+  start: number,
+  nameOf: ReturnType<typeof placeNamer>,
+): { end: number; place?: NamedPlace | undefined } {
+  const lead = LEADS.has(typed[start]?.join(' ') ?? '') ? 1 : 0;
+  for (let end = Math.min(start + lead + MAX_NAME_WORDS, typed.length); end > start; end--) {
+    const words = typed.slice(start, end).flat();
+    const name = words.slice(lead);
+    if (name.length === 0 || name.length > MAX_NAME_WORDS) continue;
+    const place = UNLIKELY_STATES.has(name.join(' ')) ? undefined : nameOf(name);
+    if (place) return { end, place };
+    if (end > start + 1 && PHRASE.test(words.join(' '))) return { end };
+  }
+  return { end: start + 1 };
+}
+
+/** What one part does among the announcements that pass everything but the keywords. */
+interface KeywordTally {
+  /** How many have it. */
+  alone: number;
+  /** Those that have all the other parts, and not this one. */
+  readonly freed: Announcement[];
+  readonly part: KeywordPart;
+}
+
+/** Counts every part in one walk, which also finds the words that none of the announcements has. */
+function tallyKeywords(
+  { filtered, isWanted = () => true, names }: FinishedSearch,
+  parts: readonly KeywordPart[],
+): { tallies: KeywordTally[]; unseen: ReadonlySet<string> } {
+  const unseen = new Set(parts.flatMap(({ words }) => words));
+  const wordsOf = keywordMatcher([...unseen], names);
+  const tallies = parts.map((part): KeywordTally => ({ alone: 0, freed: [], part }));
+  for (const row of filtered.nearMisses.get(keywordFilter) ?? []) {
+    if (!isWanted(row)) continue;
+    const has = wordsOf(row);
+    for (const word of unseen) if (has(word)) unseen.delete(word);
+    const missing = tallies.filter((tally) => {
+      const isThere = tally.part.words.every(has);
+      if (isThere) tally.alone++;
+      return !isThere;
+    });
+    if (missing.length === 1) missing[0]?.freed.push(row);
+  }
+  return { tallies, unseen };
+}
+
+/** `With "new york" as states instead, 52 match; as city, 19.` Only when that finds more than the search did. */
+function suggestPlace(
+  { filtered, isWanted = () => true, query }: FinishedSearch,
+  tallies: readonly KeywordTally[],
+): string | undefined {
+  // A remote job is in every state and city, so a place would change nothing.
+  if (query.remote) return;
+  const found = filtered.passed.filter(isWanted);
+  const [best] = tallies
+    .map(({ freed, part: { place = {} } }) =>
+      (['states', 'city'] as const)
+        .flatMap((param) => {
+          const value = place[param];
+          if (value === undefined || query[param] !== undefined) return [];
+          return [{ count: countIn([...freed, ...found], query, param, value), param, value }];
+        })
+        .filter(({ count }) => count > found.length)
+        .sort((a, b) => b.count - a.count),
+    )
+    .sort(([a], [b]) => (b?.count ?? 0) - (a?.count ?? 0));
+  const [first, second] = best ?? [];
+  if (!first) return;
+  const also = second ? `; as ${second.param}, ${second.count}` : '';
+  return `With ${quote(first.value)} as ${first.param} instead, ${matching(first.count)}${also}.`;
+}
+
+/** How many of these announcements pass the places of a query with one more. */
+function countIn(
+  rows: readonly Announcement[],
+  query: FilterQuery,
+  param: keyof NamedPlace,
+  value: string,
+): number {
+  const label = stateNamed(value)?.label ?? value;
+  const judge = buildPlaceTest({ ...query, [param]: param === 'states' ? [label] : value });
+  return rows.filter(({ locations }) => locations.some((place) => judge?.(place) === 'pass'))
+    .length;
+}
+
+/** `Of the keywords, "nurse" alone matches 659, "entry level" 21.` */
+function describeAlone(tallies: readonly KeywordTally[]): string | undefined {
+  const [first, ...others] = tallies
+    .filter(({ alone }) => alone > 0)
+    .sort((a, b) => b.alone - a.alone)
+    .slice(0, MAX_NAMED);
+  if (!first || tallies.length === 1) return;
+  const rest = others.map(({ alone, part }) => `, ${quote(part.label)} ${alone}`).join('');
+  return `Of the keywords, ${quote(first.part.label)} alone matches ${first.alone}${rest}.`;
+}
+
+/**
+ * `No announcement here has the keyword "zebra".` It is about all that was searched, whatever the
+ * other filters leave of it.
+ *
+ * @param unseen - Those not in anything that passes the other filters.
+ */
+function describeUnused(
+  rows: readonly Announcement[],
+  unseen: ReadonlySet<string>,
+  names: CodeNames,
+): string | undefined {
+  const unused = new Set(unseen);
+  const wordsOf = keywordMatcher([...unused], names);
+  for (const row of rows) {
+    if (unused.size === 0) break;
+    const has = wordsOf(row);
+    for (const word of unused) if (has(word)) unused.delete(word);
+  }
+  if (unused.size === 0) return;
+  const listed = ANY_OF.format([...unused].map(quote));
+  return `No announcement here has the ${unused.size > 1 ? 'keywords' : 'keyword'} ${listed}.`;
+}
+
+const quote = (text: string) => `"${text}"`;

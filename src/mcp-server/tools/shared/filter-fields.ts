@@ -6,7 +6,7 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { isGrade } from '../../../services/announcements/grades.js';
-import { blankAsUnset, listOrUnset, wordsOrUnset } from './input-edges.js';
+import { blankAsUnset, listOrUnset, wordsOrListOrUnset, wordsOrUnset } from './input-edges.js';
 
 /** Longer than any agency or series name with its code in front. */
 export const MAX_NAME_LENGTH = 200;
@@ -25,16 +25,19 @@ const grade = name.refine(
 /** By parameter name. A tool can give one a description of its own with `.describe()`. */
 export const filterFields = {
   keywords: wordsOrUnset(name).describe(
-    'Words that must all be in the job title, the series name, or the name or acronym of the agency, department, or office. The start of a word is enough from three letters on. The announcement text is not searched.',
+    'Words that must all be in the job title, the series name, or the name or acronym of the agency, department, or office. The start of a word is enough from three letters on, and a plural finds the singular too. The announcement text is not searched. A place goes in states or city.',
   ),
   series: listOrUnset(name).describe(
-    'Occupational series, as four-digit codes or exact names: 2210, or Nurse. A job in any of them matches.',
+    'Occupational series, as four-digit codes or exact names: 2210, or Nurse. A job in any of them matches. GS-2210 is read as 2210, in any pay plan. A group such as 0800 covers every series that begins with 08.',
   ),
   agencies: listOrUnset(name).describe(
     'Hiring agencies or departments, as codes, acronyms, or names: VA, NASA, or Forest Service. A job in any of them matches, and a department covers all of its agencies.',
   ),
   states: listOrUnset(name).describe(
     'US states, territories, or DC, as names or postal codes. A job in any of them matches.',
+  ),
+  city: wordsOrListOrUnset(name).describe(
+    'A city or a list of cities, each alone or with its state or country, such as "San Diego" or "Tokyo, Japan". A job in any of them matches.',
   ),
   pay_plan: blankAsUnset(name).describe(
     'Two-letter pay plan, such as GS or WG. Without a plan here or in front of a grade, grades are taken to be GS.',

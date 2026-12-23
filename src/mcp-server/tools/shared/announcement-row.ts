@@ -88,7 +88,7 @@ export const announcementRowSchema = z.object({
   locations: z
     .array(z.string())
     .describe(
-      'Places the job can be, as "City, State", or "City, Country" outside the US. location_count says how many there are in all.',
+      'Places the job can be, as "City, State", or "City, Country" outside the US. location_count says how many there are in all. A search shows five of them at most, those that match a place filter first, and usajobs_get_announcement shows all.',
     ),
   location_count: z.int().describe('How many locations the announcement lists.'),
   remote: z.boolean().describe('Whether the job can be done from anywhere in the US.'),
@@ -97,6 +97,7 @@ export const announcementRowSchema = z.object({
   work_schedule: z.string().optional().describe('Such as Full-time or Intermittent.'),
   clearance: z.string().optional().describe('Security clearance the job requires.'),
   supervisory: z.boolean().optional().describe('Whether the job supervises others.'),
+  travel: z.string().optional().describe('How much travel the job asks for, as published.'),
   total_openings: z
     .string()
     .optional()
@@ -189,6 +190,7 @@ export function toAnnouncementRow(
     work_schedule: announcement.workSchedule,
     clearance: announcement.clearance,
     supervisory: announcement.supervisory,
+    travel: announcement.travel,
     total_openings: announcement.totalOpenings,
     opens: announcement.opens,
     closes: announcement.closes,
@@ -234,6 +236,7 @@ export function renderAnnouncementRow(row: AnyAnnouncementRow): string {
       Schedule: row.work_schedule,
       Clearance: row.clearance,
       Supervisory: yesNo(row.supervisory),
+      Travel: row.travel,
       Openings: row.total_openings,
     }),
     renderFacts({

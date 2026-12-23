@@ -26,7 +26,7 @@ import {
 
 const { archive, read } = useWindows();
 
-/** Windows that overlap in every way: another series, a date part, days, and a whole department. */
+/** Windows that overlap in every way: another series, a date part, days, a whole department, and everything. */
 const POOL: readonly WindowQuery[] = [
   SCOPE,
   { ...SCOPE, series: '0303' },
@@ -35,6 +35,8 @@ const POOL: readonly WindowQuery[] = [
   { ...SCOPE, openedFrom: '2026-12-21' },
   { ...SCOPE, openedFrom: '2026-12-22' },
   { departmentCode: 'QX', openedFrom: '2025-01-01', openedTo: '2026-12-22' },
+  { openedFrom: '2025-01-01', openedTo: '2025-12-31' },
+  { openedFrom: '2026-01-01', openedTo: '2026-12-22' },
   { series: '1360', openedTo: '2026-12-22', closesFrom: '2026-12-22' },
 ];
 

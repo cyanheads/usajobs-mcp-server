@@ -9,6 +9,7 @@ import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { expect, it } from 'vitest';
 import { readHistory, resolveDates } from '@/services/history/history-plan.js';
 import { Deadline } from '@/services/usajobs/deadline.js';
+import type { ScopePair } from '@/services/windows/scope-pairs.js';
 import { inSeries } from '../../helpers/announcements.js';
 import { track } from '../../helpers/clock.js';
 import { SECOND } from '../../helpers/openings.js';
@@ -18,10 +19,11 @@ import { expectCancelled } from '../../helpers/windows.js';
 
 const { advance, archive } = useServices();
 
-it.each([
-  ['its size is read', 2, 1],
-  ['it is counted by year', 7, 4],
-])('rejects when the caller cancels while %s', async (_, seconds, underWay) => {
+it.each<[string, ScopePair[], number, number]>([
+  ['its size is read', [{ series: '1360' }], 2, 1],
+  ['it is counted by year', [{ series: '1360' }], 7, 4],
+  ['the whole government is counted by year', [], 2, 4],
+])('rejects when the caller cancels while %s', async (_, pairs, seconds, underWay) => {
   archive.thin = true;
   archive.records = Array.from({ length: 10_001 }, (_, index) =>
     sparseAnnouncement({ usajobsControlNumber: 1 + index, ...inSeries('1360') }),
@@ -30,9 +32,7 @@ it.each([
   const owner = new AbortController();
   using deadline = new Deadline(owner.signal);
   const options = { context: createMockContext(), deadline };
-  const reading = track(
-    readHistory([{ series: '1360' }], resolveDates(undefined, undefined), options),
-  );
+  const reading = track(readHistory(pairs, resolveDates(undefined, undefined), options));
   await advance(seconds * SECOND);
   expect(archive.inFlight).toHaveLength(underWay);
 

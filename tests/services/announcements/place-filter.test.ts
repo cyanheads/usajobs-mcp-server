@@ -8,8 +8,11 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Place } from '@/services/announcements/announcement.js';
 import {
   buildPlaceTest,
+  cityFinder,
   countryKey,
+  type NamedPlace,
   type PlaceQuery,
+  placeNamer,
 } from '@/services/announcements/place-filter.js';
 
 const US = 'United States';
@@ -160,6 +163,162 @@ describe('city', () => {
     expect(judge({ city: 'Portland, ME', states: ['Oregon'] }, portland)).toBe('fail');
     expect(judge({ city: 'Portland', country: 'US' }, portland)).toBe('pass');
     expect(judge({ city: 'Portland', country: 'Canada' }, portland)).toBe('fail');
+  });
+});
+
+describe('several cities', () => {
+  const PENTAGON = inUs('Pentagon, Arlington', 'Virginia');
+
+  it.each<[cities: string[], place: Place, outcome: string]>([
+    [['Seattle', 'Tacoma'], inUs('Tacoma', 'Washington'), 'pass'],
+    [['Seattle', 'Tacoma'], inUs('Olympia', 'Washington'), 'fail'],
+    // Each has a region of its own.
+    [['Portland, OR', 'Astoria, NY'], inUs('Portland', 'Oregon'), 'pass'],
+    [['Portland, OR', 'Astoria, NY'], inUs('Astoria', 'Oregon'), 'fail'],
+    [['Portland, OR', 'Astoria, NY'], inUs('Portland', 'New York'), 'fail'],
+    // A name with a comma of its own, beside one without.
+    [['Pentagon, Arlington', 'Seattle'], PENTAGON, 'pass'],
+    [['Seattle', 'Pentagon, Arlington'], PENTAGON, 'pass'],
+    [['Pentagon, Arlington', 'Seattle'], inUs('Arlington', 'Virginia'), 'fail'],
+    [['Seattle', 'Location Negotiable'], NEGOTIABLE, 'pass'],
+    [['Tokyo, Japan', 'Seattle'], abroad('Tokyo', 'Japan'), 'pass'],
+    [['Tokyo, Japan', 'Seattle'], abroad('Osaka', 'Japan'), 'fail'],
+  ])('%j, against %o: %s', (city, place, outcome) => {
+    expect(judge({ city }, place)).toBe(outcome);
+  });
+
+  it.each<[cities: string[], outcome: string]>([
+    [['Seattle', 'Tacoma'], 'unknown'],
+    // Every order, since one in the US is enough.
+    [['Seattle', 'Tokyo, Japan'], 'unknown'],
+    [['Tokyo, Japan', 'Seattle'], 'unknown'],
+    [['Tokyo, Japan', 'London, UK'], 'fail'],
+  ])('might be a US place without a state, unless all of %j are abroad: %s', (city, outcome) => {
+    expect(judge({ city }, NEGOTIABLE)).toBe(outcome);
+    expect(judge({ city }, REMOTE)).toBe(outcome);
+    // A remote job is in any of them that is in the US.
+    const remote = outcome === 'unknown' ? 'pass' : 'fail';
+    expect(judge({ city, remote: true }, REMOTE)).toBe(remote);
+    expect(judge({ city, remote: true }, NEGOTIABLE)).toBe('fail');
+  });
+
+  it('have to be in the state and the country asked for beside them', () => {
+    const query = { city: ['Arlington', 'Alexandria'], states: ['Virginia'] };
+    expect(judge(query, inUs('Arlington', 'Virginia'))).toBe('pass');
+    expect(judge(query, inUs('Alexandria', 'Virginia'))).toBe('pass');
+    expect(judge(query, inUs('Arlington', 'Texas'))).toBe('fail');
+    expect(judge(query, inUs('Fairfax', 'Virginia'))).toBe('fail');
+    const abroadToo = { city: ['Tokyo, Japan', 'Seattle'], country: 'Japan' };
+    expect(judge(abroadToo, abroad('Tokyo', 'Japan'))).toBe('pass');
+    expect(judge(abroadToo, inUs('Seattle', 'Washington'))).toBe('fail');
+    expect(judge(abroadToo, NEGOTIABLE)).toBe('fail');
+  });
+
+  it('are what one city by itself is when there is one', () => {
+    const places = [inUs('Seattle', 'Washington'), inUs('Tacoma', 'Washington'), NEGOTIABLE];
+    for (const place of places) {
+      expect(judge({ city: ['Seattle'] }, place)).toBe(judge({ city: 'Seattle' }, place));
+    }
+  });
+});
+
+describe('cityFinder', () => {
+  const isListed = cityFinder([
+    inUs('Seattle', 'Washington'),
+    inUs('Portland', 'Maine'),
+    inUs('Portland', 'Maine'),
+    inUs('Pentagon, Arlington', 'Virginia'),
+    abroad('Tokyo', 'Japan'),
+    { state: 'Oregon', country: US },
+    NEGOTIABLE,
+  ]);
+
+  it.each([
+    ['seattle', true],
+    ['Seattle WA', true],
+    ['Portland, ME', true],
+    ['Portland, OR', false],
+    ['Pentagon, Arlington', true],
+    ['Arlington, VA', true],
+    ['Tokyo, JP', true],
+    ['Tokyo, Korea', false],
+    ['Location Negotiable', true],
+    ['Tacoma', false],
+    ['Oregon', false],
+  ])('%s: %s', (city, answer) => {
+    expect(isListed(city)).toBe(answer);
+  });
+
+  it('finds nothing among no places', () => {
+    expect(cityFinder([])('Seattle')).toBe(false);
+  });
+});
+
+describe('text that names a place in full', () => {
+  const places = [
+    inUs('Seattle', 'Washington'),
+    inUs('San Diego', 'California'),
+    inUs('Saint Louis', 'Missouri'),
+    inUs('Fort Belvoir', 'Virginia'),
+    inUs('Eglin AFB', 'Florida'),
+    inUs('New York', 'New York'),
+    inUs('Kansas City', 'Missouri'),
+    inUs('Washington', 'District of Columbia'),
+    abroad('Landstuhl', 'Germany'),
+    abroad('Tokyo', 'Japan'),
+    NEGOTIABLE,
+  ];
+  const nameOf = placeNamer(places);
+
+  it.each<[string, NamedPlace | undefined]>([
+    ['seattle', { city: 'seattle' }],
+    ['oregon', { states: 'oregon' }],
+    ['or', { states: 'or' }],
+    ['north carolina', { states: 'north carolina' }],
+    ['puerto rico', { states: 'puerto rico' }],
+    // A state and a city.
+    ['new york', { states: 'new york', city: 'new york' }],
+    ['washington', { states: 'washington', city: 'washington' }],
+    ['kansas city', { city: 'kansas city' }],
+    // As people write what USAJOBS spells out, and the other way round.
+    ['st louis', { city: 'st louis' }],
+    ['ft belvoir', { city: 'ft belvoir' }],
+    ['eglin air force base', { city: 'eglin air force base' }],
+    ['new york city', { city: 'new york city' }],
+    ['nyc', { city: 'nyc' }],
+    // With what stands behind it. The comma is what `city` needs.
+    ['san diego california', { city: 'san diego, california' }],
+    ['san diego ca', { city: 'san diego, ca' }],
+    ['new york ny', { city: 'new york, ny' }],
+    ['new york new york', { city: 'new york, new york' }],
+    ['washington dc', { states: 'washington dc' }],
+    ['washington district of columbia', { city: 'washington, district of columbia' }],
+    ['landstuhl germany', { city: 'landstuhl, germany' }],
+    ['tokyo jp', { city: 'tokyo, jp' }],
+    ['seattle usa', { city: 'seattle, usa' }],
+    // No city of that name is there.
+    ['seattle va', undefined],
+    ['seattle oregon', undefined],
+    ['tokyo korea', undefined],
+    ['tacoma', undefined],
+    // A part of a name, which `city` would find.
+    ['belvoir', undefined],
+    ['san', undefined],
+    ['louis', undefined],
+    // More than a name.
+    ['nurse seattle', undefined],
+    ['germany', undefined],
+  ])('%s: %o', (text, place) => {
+    expect(nameOf(text.split(' '))).toEqual(place);
+  });
+
+  it('gives a city in a form that finds it', () => {
+    for (const { city, state, country } of places) {
+      const typed = `${city} ${state ?? country}`.toLowerCase().split(' ');
+      const { city: asked } = nameOf(typed) ?? {};
+      if (asked === undefined) continue;
+      expect(judge({ city: asked }, { city, state, country }), asked).toBe('pass');
+    }
   });
 });
 

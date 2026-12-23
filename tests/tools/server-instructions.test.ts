@@ -40,6 +40,13 @@ describe('the instructions', () => {
     ]);
   });
 
+  it('offer a history search without a series or an agency, and say what that gives', () => {
+    const text = buildInstructions(DEFAULTS);
+    expect(text).toContain(
+      'usajobs_search_history covers announcements opened since 2017, by series, agency, or both, or for the whole government: counts a year, cancellations, advertised pay. Where there are more than 10,000, it only counts them.',
+    );
+  });
+
   it('say whose data it is, that it is not official, and what announcement text is', () => {
     const text = buildInstructions(DEFAULTS);
     expect(text).toContain('Source: USAJOBS, US Office of Personnel Management.');

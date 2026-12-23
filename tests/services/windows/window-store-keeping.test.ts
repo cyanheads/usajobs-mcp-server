@@ -124,6 +124,109 @@ describe('an unfinished window', () => {
   });
 });
 
+describe('a window that was only counted', () => {
+  const YESTERDAY: WindowQuery = { ...SCOPE, openedFrom: '2026-12-21', openedTo: '2026-12-21' };
+
+  /** The totals a call gets that asks for nothing else, and how many pages it needs for them. */
+  async function count(...queries: WindowQuery[]) {
+    newPages();
+    using reading = hold(queries);
+    const { readAt, totals } = await resultOf(reading.measure());
+    return { pages: newPages().length, readAt, totals };
+  }
+
+  it.each<[string, WindowQuery, number, number]>([
+    ['a day when it is past', PAST, 10_001, 24 * HOUR],
+    ['an hour when it ends today', SCOPE, 10_001, HOUR],
+    // Neither of these two is ever read as date parts.
+    ['a day when it is past and has two pages', PAST, 501, 24 * HOUR],
+    ['a day when it is a single past day', YESTERDAY, 1600, 24 * HOUR],
+    ['15 minutes when it holds openings', OPENINGS, 600, 15 * MINUTE],
+  ])('keeps its total %s', async (_, query, total, keptMs) => {
+    const posted = (count: number) => postedIn({ ...query, openedTo: '2026-12-21' }, count);
+    archive.thin = true;
+    archive.records = posted(total);
+    const first = await count(query);
+    expect(first).toMatchObject({ pages: 1, totals: [total] });
+    const countedAt = Date.now();
+    archive.records = posted(total + 1);
+
+    await clockTo(countedAt, keptMs - 1);
+    expect(await count(query)).toEqual({ pages: 0, readAt: first.readAt, totals: [total] });
+
+    await clockTo(countedAt, keptMs);
+    expect(await count(query)).toMatchObject({ pages: 1, totals: [total + 1] });
+  });
+
+  it('keeps it too when the call that counted it ran out of time over another', async () => {
+    const other = { ...PAST, series: '0303' };
+    archive.thin = true;
+    archive.records = postedIn(PAST, 10_001);
+    archive.latency = ({ query }) => (query.PositionSeries === '0303' ? 30 : 2) * SECOND;
+    await resultOf(read([PAST, other], { budgetMs: 20 * SECOND }));
+    archive.latency = () => SECOND;
+    await vi.advanceTimersByTimeAsync(3 * HOUR);
+
+    expect(await count(PAST, other)).toMatchObject({ pages: 1, totals: [10_001, 0] });
+    expect(archive.requests.at(-1)?.query).toMatchObject({ PositionSeries: '0303' });
+  });
+
+  it('is read from its first page on once that page is 15 minutes old', async () => {
+    archive.records = postedIn(PAST, 600);
+    const { readAt } = await count(PAST);
+    await vi.advanceTimersByTimeAsync(15 * MINUTE);
+    archive.records = postedIn(PAST, 700);
+
+    const later = await resultOf(read([PAST]));
+
+    expect(newPages()).toEqual([
+      '1360 2023-01-01..2026-12-21 #1',
+      '1360 2023-01-01..2026-12-21 #2',
+    ]);
+    expect(numbersIn(later)).toHaveLength(700);
+    expect(later.answer?.readAt).toBeGreaterThan(readAt + 14 * MINUTE);
+    // From now on that is its total.
+    expect(await count(PAST)).toMatchObject({ pages: 0, totals: [700] });
+  });
+
+  it('is no count of a finished day because a read after midnight failed', async () => {
+    vi.setSystemTime(Date.parse('2026-12-23T04:59:00Z'));
+    archive.records = postedIn(SCOPE, 600);
+    await count(SCOPE);
+    const countedAt = Date.now();
+    await vi.advanceTimersByTimeAsync(20 * MINUTE);
+    archive.latency = () => 30 * SECOND;
+    await resultOf(read([SCOPE], { budgetMs: 10 * SECOND }));
+    archive.latency = () => 1;
+
+    await clockTo(countedAt, HOUR - 1);
+    expect(await count(SCOPE)).toMatchObject({ pages: 0 });
+    await clockTo(countedAt, HOUR);
+    expect(await count(SCOPE)).toMatchObject({ pages: 1 });
+  });
+
+  it('is read from its second page on before that', async () => {
+    archive.records = postedIn(PAST, 600);
+    await count(PAST);
+    await vi.advanceTimersByTimeAsync(15 * MINUTE - 1);
+
+    expect(await pagesFor(PAST)).toEqual(['1360 2023-01-01..2026-12-21 #2']);
+  });
+
+  it('goes on to its date parts hours later without being counted again', async () => {
+    archive.records = postedIn(PAST, 1501);
+    await count(PAST);
+    await vi.advanceTimersByTimeAsync(5 * HOUR);
+
+    const later = await resultOf(read([PAST]));
+
+    const pages = newPages();
+    expect(pages).toHaveLength(4);
+    expect(pages).not.toContain('1360 2023-01-01..2026-12-21 #1');
+    expect(numbersIn(later)).toHaveLength(1501);
+  });
+});
+
 describe('a complete window that expires while a call holds it', () => {
   it('stays as it is for that call, and is read again for the next', async () => {
     archive.records = postedIn(SCOPE, 40);

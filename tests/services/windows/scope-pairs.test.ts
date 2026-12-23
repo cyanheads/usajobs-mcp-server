@@ -126,9 +126,23 @@ describe('toScopePairs', () => {
     );
 
     expect(twice).toHaveLength(4);
-    expect(new Set(twice.map((pair) => JSON.stringify(pair))).size).toBe(4);
+    expect(new Set(twice?.map((pair) => JSON.stringify(pair))).size).toBe(4);
     expect(toScopePairs(['1360', '1360'], [])).toEqual([{ series: '1360' }]);
     expect(MAX_SCOPE_PAIRS).toBe(5);
+  });
+
+  it.each([
+    ['a group', ['1300']],
+    ['a group beside a series, whichever comes first', ['0303', '1300', '1360']],
+    ['two groups', ['1300', '0300']],
+  ])('asks for the agencies alone when the series have %s', (_, series) => {
+    expect(toScopePairs(series, [tides, postal, tides])).toEqual([tides, postal]);
+  });
+
+  it('makes no pairs, not even an empty list, of a group that has no agency', () => {
+    // An empty list is the whole government to history.
+    expect(toScopePairs(['1300'], [])).toBeUndefined();
+    expect(toScopePairs(['1360', '1300'], [])).toBeUndefined();
   });
 
   it('keeps a department apart from its own headquarters', () => {

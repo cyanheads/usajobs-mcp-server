@@ -6,16 +6,16 @@
  */
 
 import { type Announcement, isCanceled } from '../announcements/announcement.js';
+import { NO_STATUS } from '../announcements/filters.js';
 import { rank } from '../announcements/rank.js';
 import type { CodeNames } from '../reference/code-names.js';
 import { PUBLIC_PATH } from '../reference/hiring-paths.js';
 import { type DateRange, FIRST_COVERED_YEAR, yearOf } from './history-plan.js';
 
-const MAX_PAY_GROUPS = 40;
-const MAX_CODES = 10;
-
-/** Stands in the counts for an announcement USAJOBS gave no status. */
-const NO_STATUS = 'not published';
+/** How many pay groups are listed when the caller doesn't say. */
+export const DEFAULT_PAY_GROUPS = 40;
+/** How many agencies, and how many series, are listed when the caller doesn't say. */
+export const DEFAULT_CODES = 10;
 
 /** The announcements that opened in one year. */
 export interface YearCounts {
@@ -71,6 +71,8 @@ export interface HistorySummary {
 
 export interface SummaryOptions {
   readonly dates: DateRange;
+  /** The most to list of pay groups, of agencies, and of series. Each has a default of its own. */
+  readonly limit?: number | undefined;
   readonly names: CodeNames;
   /** The day the announcements were read, `YYYY-MM-DD` in US Eastern time. */
   readonly readOn: string;
@@ -79,7 +81,7 @@ export interface SummaryOptions {
 /** Adds up the announcements, each of which must be there once. */
 export function summarizeHistory(
   rows: readonly Announcement[],
-  { dates, names, readOn }: SummaryOptions,
+  { dates, limit, names, readOn }: SummaryOptions,
 ): HistorySummary {
   const payGroups = groupByPay(rows);
   const agencies = groupByCode(rows, ({ agencyCode, departmentCode }) => [
@@ -88,14 +90,14 @@ export function summarizeHistory(
   const series = groupByCode(rows, (row) => row.series);
   return {
     by_year: countByYear(rows, dates, readOn),
-    pay: payGroups.slice(0, MAX_PAY_GROUPS).map(describePay),
+    pay: payGroups.slice(0, limit ?? DEFAULT_PAY_GROUPS).map(describePay),
     pay_group_count: payGroups.length,
     agencies: agencies
-      .slice(0, MAX_CODES)
+      .slice(0, limit ?? DEFAULT_CODES)
       .map(([code, members]) => countCode(code, agencyName(code, members, names), members)),
     agency_count: agencies.length,
     series: series
-      .slice(0, MAX_CODES)
+      .slice(0, limit ?? DEFAULT_CODES)
       .map(([code, members]) => countCode(code, names.series(code), members)),
     series_count: series.length,
   };

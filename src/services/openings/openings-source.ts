@@ -69,13 +69,14 @@ export async function findOpenings(
 
 /**
  * The archive queries for a search's series and agencies. None when it names neither, makes too
- * many combinations, or names a group of agencies, which the archive can't be asked for.
+ * many combinations, or names what the archive can't be asked for: a group of agencies, or a
+ * group of series by itself.
  */
 function toLivePairs({ agencies = [], series = [] }: FilterQuery): ScopePair[] | undefined {
   const scopes = agencies.map(toArchiveScope);
   if (!scopes.every((scope) => scope !== undefined)) return;
   const pairs = toScopePairs(series, scopes);
-  return pairs.length > 0 && pairs.length <= MAX_SCOPE_PAIRS ? pairs : undefined;
+  return pairs && pairs.length > 0 && pairs.length <= MAX_SCOPE_PAIRS ? pairs : undefined;
 }
 
 /** Reads every open announcement in the scope, or returns nothing if there are too many. */
