@@ -39,6 +39,10 @@ const MAX_MESSAGE_LENGTH = 500;
  */
 const EXCERPT = /\nLINE \d+: [^\n]*\n *\^+$/;
 
+/** Without GROUP BY, a PIVOT gives a row for each announcement. */
+const PIVOT_HINT =
+  "A PIVOT has to list the values it makes columns of: PIVOT … ON status IN ('Job canceled', 'Job closed') USING count() GROUP BY open_year.";
+
 /**
  * The error for the caller, from what the canvas threw. Rejections keep the words of the gate
  * or the engine, without the piece of SQL the engine adds. A fault that is neither the caller's
@@ -55,11 +59,26 @@ export function toSqlError(error: unknown, sql: string): unknown {
   }
   const rejection = REJECTIONS.get(reason);
   if (rejection === undefined) return error;
+  if (isPivotWithoutValues(error)) {
+    return validationError(
+      `${error.message} ${PIVOT_HINT}`,
+      { reason: rejection, recovery: { hint: PIVOT_HINT } },
+      { cause: error },
+    );
+  }
   return validationError(
     shorten(hideOtherDatasets(error.message.replace(EXCERPT, '').trimEnd(), sql)),
     { reason: rejection },
     { cause: error },
   );
+}
+
+/**
+ * Whether the gate refused a PIVOT that doesn't list its values, which is two statements to the
+ * engine. The gate tells it from other statements by the hint alone.
+ */
+function isPivotWithoutValues({ data }: McpError): boolean {
+  return JSON.stringify(data?.recovery ?? null).includes('PIVOT');
 }
 
 /** The SQL names a table that isn't there, or nothing is staged at all. */

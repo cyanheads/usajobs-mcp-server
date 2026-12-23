@@ -310,7 +310,6 @@ describe('SQL that fails', () => {
     ['sql_not_allowed', 'DROP TABLE {t}_paths'],
     ['sql_not_allowed', 'SELECT 1; SELECT 2'],
     ['sql_not_allowed', 'EXPLAIN SELECT 1'],
-    ['sql_not_allowed', 'PIVOT {t}_announcements ON pay_plan'],
     ['sql_not_allowed', 'SHOW TABLES'],
     ['sql_not_allowed', 'SELECT $1'],
     ['sql_not_allowed', "FROM 'tides.csv'"],

@@ -378,6 +378,52 @@ describe('over one dataset', () => {
       },
     );
 
+    describe('of a PIVOT without its values', () => {
+      const HINT =
+        "A PIVOT has to list the values it makes columns of: PIVOT … ON status IN ('Job canceled', 'Job closed') USING count() GROUP BY open_year.";
+
+      it.each([
+        'PIVOT {t} ON status USING count(*)',
+        'SELECT * FROM (PIVOT {t} ON status USING count(*) GROUP BY open_year)',
+        'pivot_wider {t} ON status',
+      ])('says to list them: %s', async (sql) => {
+        const result = await call({
+          sql: sql.replace('{t}', `${await datasetName()}_announcements`),
+        });
+
+        expect(sqlErrorIn(result)).toMatchObject({
+          message: `Canvas query must be SELECT. ${HINT}`,
+          data: { reason: 'sql_not_allowed', recovery: { hint: HINT } },
+        });
+        expect(plainText(result).split(HINT)).toHaveLength(2);
+      });
+
+      it('prints it as it can be sent, as every other replacement', async () => {
+        const table = `${await datasetName()}_announcements`;
+        for (const [sql, instead] of [
+          [`PIVOT ${table} ON status USING count(*)`, 'USING count() GROUP BY open_year'],
+          ["SELECT lpad('1', 2, '0')", "right(concat('00', x), 2)"],
+          ["SELECT format('{}', 1)", "concat(round(x, 1), '%')"],
+        ] as const) {
+          // The text itself, whose Markdown escapes would be part of the SQL.
+          expect(JSON.stringify((await call({ sql })).content)).toContain(instead);
+        }
+      });
+
+      it('names a form that works', async () => {
+        const form = HINT.slice(HINT.indexOf('PIVOT …'), -1);
+        const { columns } = await query(
+          form.replaceAll('…', `${await datasetName()}_announcements`),
+        );
+        expect(columns).toEqual(['open_year', 'Job canceled', 'Job closed']);
+      });
+
+      it('is not what a write gets that has the word in a text', async () => {
+        const { message } = await failed({ sql: "CREATE TABLE tides AS SELECT 'PIVOT' AS word" });
+        expect(message).not.toContain('has to list');
+      });
+    });
+
     it('names what is wrong, and gives no advice but its own', async () => {
       const { data, message } = await failed({ sql: 'SELECT tide_height FROM range(1)' });
 

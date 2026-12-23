@@ -117,11 +117,24 @@ describe('a refused function', () => {
       ['damerau_levenshtein', 'editdist3', 'levenshtein'],
     ],
     ['Count with GROUP BY, and take the first with ORDER BY and LIMIT.', ['approx_top_k']],
+    [
+      "concat(round(x, 1), '%') makes the same text, and strftime(…) formats a date.",
+      ['format', 'printf'],
+    ],
+    ["right(concat('00', x), 2) pads a short text.", ['lpad']],
+    ["left(concat(x, '  '), 2) pads a short text.", ['rpad']],
   ])('comes with what works instead: %s', async (instead, names) => {
     for (const name of names) {
       const { message } = await refusal(`SELECT ${name}('tide', 'tied')`);
       expect(message.endsWith(`. ${instead}`)).toBe(true);
     }
+  });
+
+  it('has replacements that work', async () => {
+    const { rows } = await query(
+      "SELECT concat(round(12.345, 1), '%') AS share, right(concat('00', '9'), 2) AS month, left(concat('9', '  '), 2) AS wide, strftime(DATE '2026-03-01', '%Y-%m') AS day",
+    );
+    expect(rows).toEqual([{ share: '12.3%', month: '09', wide: '9 ', day: '2026-03' }]);
   });
 
   it('leaves the other comparisons of two texts', async () => {

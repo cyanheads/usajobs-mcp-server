@@ -22,6 +22,19 @@ interface Refusal {
 /** An argument sets the size of what these build. For `format` and `printf` it is in the format text. */
 const OUT_OF_PROPORTION = 'because a result here has to stay in proportion to the data';
 
+/**
+ * Agents reach for these out of habit, to round a share or pad a month, so each says what does the
+ * same. With `concat` and not `||`, which Markdown escapes would break.
+ */
+const FORMATTED: Refusal = {
+  why: OUT_OF_PROPORTION,
+  instead: "concat(round(x, 1), '%') makes the same text, and strftime(…) formats a date.",
+};
+const padded = (example: string): Refusal => ({
+  why: OUT_OF_PROPORTION,
+  instead: `${example} pads a short text.`,
+});
+
 const LONG_TEXTS: Refusal = {
   why: 'because it is meant for short texts',
   instead: 'jaro_winkler_similarity(…) compares two texts as well.',
@@ -53,17 +66,17 @@ const REFUSALS: ReadonlyMap<unknown, Refusal> = new Map<string, Refusal>([
   ['bitstring_agg', { why: OUT_OF_PROPORTION }],
   ['combine_aggr', { why: OUT_OF_PROPORTION }],
   ['equi_width_bins', { why: OUT_OF_PROPORTION }],
-  ['format', { why: OUT_OF_PROPORTION }],
+  ['format', FORMATTED],
   ['generate_series', rowSource('generate_series')],
   ['histogram', HISTOGRAM_TABLE],
   ['histogram_values', HISTOGRAM_TABLE],
   ['json_pretty', { why: OUT_OF_PROPORTION }],
   ['list_resize', { why: OUT_OF_PROPORTION }],
-  ['lpad', { why: OUT_OF_PROPORTION }],
-  ['printf', { why: OUT_OF_PROPORTION }],
+  ['lpad', padded("right(concat('00', x), 2)")],
+  ['printf', FORMATTED],
   ['range', rowSource('range')],
   ['repeat', { why: OUT_OF_PROPORTION }],
-  ['rpad', { why: OUT_OF_PROPORTION }],
+  ['rpad', padded("left(concat(x, '  '), 2)")],
   ['variant_bytes_to_variant', { why: OUT_OF_PROPORTION }],
 
   ['damerau_levenshtein', LONG_TEXTS],
