@@ -1,6 +1,6 @@
 # usajobs-mcp-server - Directory Structure
 
-Generated on: 2026-12-22 20:39:24
+Generated on: 2026-12-23 02:28:49
 
 ```text
 usajobs-mcp-server/
@@ -25,6 +25,7 @@ usajobs-mcp-server/
 │   └── settings.json
 ├── changelog/
 │   ├── 0.1.x/
+│   ├── 0.2.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
@@ -135,6 +136,9 @@ usajobs-mcp-server/
 │   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
+├── skills/
+│   └── usajobs-guide/
+│       └── SKILL.md
 ├── src/
 │   ├── config/
 │   │   └── server-config.ts
@@ -166,11 +170,13 @@ usajobs-mcp-server/
 │   │   │   ├── announcement-text.ts
 │   │   │   ├── announcement.ts
 │   │   │   ├── blank-text.ts
+│   │   │   ├── city-notices.ts
 │   │   │   ├── filter-outcome.ts
 │   │   │   ├── filter-rows.ts
 │   │   │   ├── filters.ts
 │   │   │   ├── grades.ts
 │   │   │   ├── html-to-markdown.ts
+│   │   │   ├── keyword-advice.ts
 │   │   │   ├── misread-text.ts
 │   │   │   ├── place-filter.ts
 │   │   │   ├── rank.ts
@@ -208,6 +214,7 @@ usajobs-mcp-server/
 │   │   │   ├── name-index.ts
 │   │   │   ├── reference-topics.ts
 │   │   │   ├── resolve.ts
+│   │   │   ├── series-codes.ts
 │   │   │   ├── statuses.ts
 │   │   │   └── us-states.ts
 │   │   ├── usajobs/
@@ -257,10 +264,12 @@ usajobs-mcp-server/
 │   │   │   ├── announcement-lookup.test.ts
 │   │   │   ├── announcement-text.test.ts
 │   │   │   ├── announcement.test.ts
+│   │   │   ├── city-notices.test.ts
 │   │   │   ├── filter-rows.test.ts
 │   │   │   ├── filters.test.ts
 │   │   │   ├── grades.test.ts
 │   │   │   ├── html-to-markdown.test.ts
+│   │   │   ├── keyword-advice.test.ts
 │   │   │   ├── misread-text.test.ts
 │   │   │   ├── place-filter.test.ts
 │   │   │   ├── row-order.test.ts
@@ -286,7 +295,8 @@ usajobs-mcp-server/
 │   │   ├── reference/
 │   │   │   ├── code-lists.test.ts
 │   │   │   ├── hiring-paths.test.ts
-│   │   │   └── resolve.test.ts
+│   │   │   ├── resolve.test.ts
+│   │   │   └── statuses.test.ts
 │   │   ├── usajobs/
 │   │   │   ├── deadline.test.ts
 │   │   │   ├── eastern-date.test.ts
