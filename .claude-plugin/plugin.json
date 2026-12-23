@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "usajobs-mcp-server",
   "version": "0.1.1",
-  "description": "Search open USAJOBS federal jobs by who may apply, read full text, and analyze hiring history via MCP. STDIO or Streamable HTTP.",
+  "description": "Search USAJOBS federal job openings by hiring path (public, veterans, federal employees), read full announcements, analyze past postings since 2017 via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
     "email": "casey@caseyjhand.com",

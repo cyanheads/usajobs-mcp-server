@@ -1,7 +1,7 @@
 {
   "name": "usajobs-mcp-server",
   "version": "0.1.1",
-  "description": "Search open USAJOBS federal jobs by who may apply, read full text, and analyze hiring history via MCP. STDIO or Streamable HTTP.",
+  "description": "Search USAJOBS federal job openings by hiring path (public, veterans, federal employees), read full announcements, analyze past postings since 2017 via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
     "email": "casey@caseyjhand.com",
@@ -32,8 +32,8 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "usajobs-mcp-server",
-    "shortDescription": "Search open USAJOBS federal jobs by who may apply, read full text, and analyze hiring history via MCP. STDIO or Streamable HTTP.",
-    "longDescription": "Read-only access to USAJOBS, where the US government posts its civilian jobs. Search every open announcement by the groups it accepts, including the ones limited to veterans, current federal employees, or one agency's own staff, and filter by occupation, agency, place, grade, and pay. Read any announcement in full, open or closed, and look at how often an agency has hired for a job, what it advertised, and how many announcements it canceled.",
+    "shortDescription": "Search USAJOBS federal job openings by hiring path (public, veterans, federal employees), read full announcements, analyze past postings since 2017 via MCP. STDIO or Streamable HTTP.",
+    "longDescription": "Read-only access to USAJOBS, where the US government posts its civilian jobs. Search every open announcement by the groups it accepts, including the ones limited to veterans, current federal employees, or one agency's own staff, and filter by occupation, agency, place, grade, and pay. Read any announcement in full, open or closed, and see how often an agency has announced a job since 2017, what pay it advertised, and how many announcements it canceled. Unofficial, and not endorsed by the US Office of Personnel Management.",
     "developerName": "cyanheads",
     "category": "research",
     "capabilities": [

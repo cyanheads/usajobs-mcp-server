@@ -1,12 +1,18 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.cyanheads/usajobs-mcp-server",
-  "description": "Search open USAJOBS federal jobs by who may apply, read full text, and analyze hiring history.",
+  "description": "Search USAJOBS federal job openings by hiring path, read full announcements, analyze past postings.",
   "repository": {
     "url": "https://github.com/cyanheads/usajobs-mcp-server",
     "source": "github"
   },
   "version": "0.1.1",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://usajobs.caseyjhand.com/mcp"
+    }
+  ],
   "packages": [
     {
       "registryType": "npm",

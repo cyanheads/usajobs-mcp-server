@@ -34,18 +34,18 @@ Wraps the keyless USAJOBS API at `data.usajobs.gov`, run by the US Office of Per
 
 **Tools:** `usajobs_search_openings`, `usajobs_get_announcement`, `usajobs_search_history`, `usajobs_list_reference`, and with SQL on (`CANVAS_PROVIDER_TYPE`, `duckdb` unless set) `usajobs_dataframe_describe`, `usajobs_dataframe_query`, and, off by default, `usajobs_dataframe_drop`. No resources or prompts, and no auth scopes, since all of the data is public.
 
-**Services.** Each stateful one has an `init…()` called in `setup()`, a `get…()`, and a `dispose…()` awaited in `teardown()`, in the reverse order.
+**Services.** Each stateful one has an `init…()` called in `setup()`, a `get…()`, and a `dispose…()` called in `teardown()`, the client's last, since the others' loads wait in its queue.
 
 | Module | Holds | Needs |
 |:-------|:------|:------|
 | `services/usajobs/` | `UsajobsClient`: every request to USAJOBS, with one pacer for the process, retries, and schemas for the raw answers. `Deadline`: one call's time budget | |
 | `services/reference/code-lists.ts` | `CodeLists`: the agency, series, and pay plan lists, each loaded when first needed and again after a day | `UsajobsClient` |
-| `services/reference/` (the rest) | Tables (`hiring-paths`, `statuses`, `gs-grades`, `us-states`, `agency-acronyms`), the resolvers that turn a code, acronym, or name into one entry, and the topics of `usajobs_list_reference` | a loaded `CodeList` |
-| `services/announcements/` | `Announcement`, the form every record is normalized to; the filters search and history share, each answering pass, fail, or unknown; the sort orders and the page after a cursor. No state | the raw schemas, `CodeNames` |
+| `services/reference/` (the rest) | Tables (`hiring-paths`, `statuses`, `gs-grades`, `us-states`, `agency-acronyms`), the resolvers that turn a code, acronym, or name into one entry, the reading of typed series codes and groups (`series-codes.ts`), what a retired agency's list entry leads to, and the topics of `usajobs_list_reference` | a loaded `CodeList` |
+| `services/announcements/` | `Announcement`, the form every record is normalized to; the filters search and history share, each answering pass, fail, or unknown; the sort orders and the page after a cursor; what a search can say about its keywords and cities. No state | the raw schemas, `CodeNames` |
 | `services/announcements/announcement-lookup.ts`, `announcement-text.ts`, `html-to-markdown.ts` | One announcement by any of its numbers or its link, the record and the text read at once; the text by section, as Markdown. No state | `UsajobsClient` |
-| `services/windows/` | `WindowStore`: resumable reads of one scope (series, agency) and date window, kept in memory for the call that continues them | `UsajobsClient` |
+| `services/windows/` | `WindowStore`: resumable reads of one scope (series, agency, or everything) and date window, kept in memory for the call that continues them; a window's total is kept longer than its unfinished pages | `UsajobsClient` |
 | `services/openings/` | `OpeningsSnapshot`: the open announcements in memory, with a copy on disk, refreshed every three hours over HTTP and on demand over stdio. `findOpenings()`: the snapshot, or without one a search's own scope read live. `searchOpenings()`: one search over rows in memory | `UsajobsClient`, `WindowStore` |
-| `services/history/` | `readHistory()`: every announcement of a scope and window, or only counts when there are over 10,000. `searchHistory()`: one search over what was read, with the counts of a first page. No state | `WindowStore` |
+| `services/history/` | `readHistory()`: every announcement of a scope and window, or only counts when there are over 10,000, by year for the whole government. `searchHistory()`: one search over what was read, with the counts of a first page. No state | `WindowStore` |
 | `services/canvas-bridge/` | `CanvasBridge`: the matches of a history search as four SQL tables, kept six hours at most, and the SELECTs over them. `dataset-tables.ts` defines each column once: type, description, value | the framework's `core.canvas` |
 | `mcp-server/tools/shared/` | What tools have in common: input fields, the codes in filters, page size, cursors, attribution, the announcement row | `CodeLists` |
 
@@ -57,13 +57,14 @@ Wraps the keyless USAJOBS API at `data.usajobs.gov`, run by the US Office of Per
 - **A 204 is an answer.** USAJOBS sends it for an unknown number, an unknown code, and an empty window alike.
 - **What USAJOBS left out stays out.** An absent field is absent in the output, never `0`, `''`, or a made-up label. A hiring path label missing from the table passes through as text.
 - **Codes are never guessed.** A resolver returns one entry, or a miss with candidates for the caller to choose from. Filters that hold codes go through `resolveFilterCodes()`, whose reasons the tool declares with `thrownBy: 'service'`.
+- **A group of series (`0800`) never goes upstream.** USAJOBS answers its code with an empty 204, so the agencies are read whole and the group is applied here.
 - **A name that decides a match is waited for, a name that is only shown isn't.** Keywords match series names and acronyms, which only the code lists have (`loadNames()`). Rows leave out a name that isn't in yet. History waits too, since it lists counts by code and is reading announcements meanwhile.
 - **An agency's text is quoted.** In `content[]` it goes behind `> `, line by line, so nothing in it can pass for the server's own words. That holds only while its lines end in `\n` alone, which `html-to-markdown.ts` and `announcement-text.ts` see to.
 - **Never say a person is eligible or qualified.** Report which groups an announcement accepts and what the agency wrote.
-- **Every response with data carries `source`** (the `SOURCE` constant) and the time of the data. The API terms ask for both.
+- **Every response with data carries `source`** (the `SOURCE` constant) and the time of the data. The API terms encourage both.
 - **A fixed table that is a reference topic has a `…_CHECKED_ON` date**, which callers see as `retrieved_at`. Compare the table with OPM's page and move the date in the same edit.
 - **Listing tools share `pageLimit()`, `cursorField`, and `nextCursorField`.** A `limit` over the cap is served at the cap with a notice. The query hash in a cursor takes everything that decides which rows match and their order, never `limit`.
-- **Optional text goes through `blankAsUnset`, words to look for through `wordsOrUnset`, lists through `listOrUnset`, choices through `choice` and its variants.** Leave numbers and booleans bare, or the framework stops repairing `"50"` and `"true"`. Every string has a maximum length, and every list takes at most 60 values.
+- **Optional text goes through `blankAsUnset`, words to look for through `wordsOrUnset`, or `wordsOrListOrUnset` where several are welcome, lists through `listOrUnset`, choices through `choice` and its variants.** Leave numbers and booleans bare, or the framework stops repairing `"50"` and `"true"`. Every string has a maximum length, and every list takes at most 60 values.
 - **One `ctx.enrich.notice()` a call.** Collect the sentences and join them, since the framework keeps only the last.
 - **A tool behind a gate is named nowhere else** while its gate may be off: not in another tool's description, notice, or recovery, and in the instructions only when its gate is on. The one exception is the notice of a history search that staged a dataset.
 - **A dataset's name is its only protection.** Without authentication all HTTP callers share one canvas. Never list datasets, never return the canvas ID, and never pass on engine text that could hold a name the caller didn't send (`sql-errors.ts`).
@@ -100,9 +101,10 @@ export function buildListReferenceTool({ clampLimits }: Pick<ToolGates, 'clampLi
       filter: blankAsUnset(z.string().max(MAX_FILTER_LENGTH)).describe('A code, an acronym, …'),
       limit: pageSize.field,
       cursor: cursorField,
+      // `parent` and `sort` are left out of this example.
     }),
     output: z.object({
-      entries: z.array(entrySchema).describe('The matching entries, in code order.'),
+      entries: z.array(entrySchema).describe('The matching entries, in an order that …'),
       next_cursor: nextCursorField,
     }),
     enrichment: {
@@ -115,7 +117,8 @@ export function buildListReferenceTool({ clampLimits }: Pick<ToolGates, 'clampLi
 
     async handler({ filter, limit, topic }, ctx) {
       using deadline = new Deadline(ctx.signal);
-      const matches = await findReferences(topic, filter, getCodeLists(), deadline);
+      const sources = { codeLists: getCodeLists(), snapshot: getOpeningsSnapshot() };
+      const matches = await findReferences({ filter, topic }, sources, deadline);
       // Required enrichment goes in before any branch, so that every return carries it.
       ctx.enrich.total(matches.entries.length);
       ctx.enrich({ source: SOURCE, retrieved_at: matches.retrievedAt });
@@ -192,12 +195,18 @@ More `createApp()` options shape how the server runs rather than how it presents
 await createApp({
   sessionMode: 'stateless',          // no tool asks the caller for input mid-call
   setup(core) {
-    getServerConfig();               // for its error: a bad value stops startup here
-    initCodeLists(initUsajobsClient(core.config.mcpServerVersion));
+    const { cacheDir } = getServerConfig();  // a bad value stops startup here
+    const client = initUsajobsClient(core.config.mcpServerVersion);
+    initCodeLists(client);
+    initOpeningsSnapshot(client, cacheDir).start(core.config.mcpTransportType);
+    // … the window store and the canvas bridge
   },
   async teardown() {
-    await disposeCodeLists();        // first, since its loads wait in the client's queue
-    disposeUsajobsClient();
+    // … the canvas bridge
+    await disposeOpeningsSnapshot();
+    await disposeCodeLists();
+    // … the window store
+    disposeUsajobsClient();          // last: what the others are loading waits in its queue
   },
 });
 ```
@@ -291,7 +300,7 @@ docs/design.md                          # The specification
 | Tool names | snake_case, `usajobs_` prefix | `usajobs_list_reference` |
 | Tool inputs and outputs | snake_case, except the framework's `totalCount` | `next_cursor` |
 | Directories | kebab-case | `src/services/reference/` |
-| Descriptions | Single string or template literal, no `+` concatenation | `'The matching entries, in code order.'` |
+| Descriptions | Single string or template literal, no `+` concatenation | `'What to know about this result.'` |
 
 ---
 
@@ -302,7 +311,7 @@ Two skill trees live at the project root, written for different readers:
 | Tree | For | Written by |
 |:-----|:----|:-----------|
 | `framework-skills/` | The agent developing this server — framework skills (`metadata.audience: external`) plus any development-time skills of the server's own | `init` and the `maintenance` sync (framework skills); you (your own) |
-| `skills/` | The agents that install the server and call its tools — tool chains, identifier sources, gates | You, deliberately, with the `add-skill` skill. Absent by default; usually none is needed |
+| `skills/` | The agents that install the server and call its tools — tool chains, identifier sources, gates | You, with the `add-skill` skill. This server has one, `usajobs-guide`; `docs/design.md` § Published Skill lists the changes that make a sentence in it wrong |
 
 Development skills are modular instructions. Read them directly when a task matches — e.g., `framework-skills/add-tool/SKILL.md` when adding a tool. `bun run list-skills` prints the full registry. Their directory is deliberately not `skills/`: Claude Code and Codex auto-load a plugin's root `skills/`, so a server that ships `.claude-plugin/` or `.codex-plugin/` would hand them to every agent that installs it.
 
