@@ -32,7 +32,7 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 
 Wraps the keyless USAJOBS API at `data.usajobs.gov`, run by the US Office of Personnel Management (OPM): announcements of federal civilian jobs, open and closed, and the code lists they use. [`docs/design.md`](docs/design.md) is the specification: every tool, the shared contracts, the services, the measurements behind the numbers, and why each choice was made. Read the section you are about to change, and change it along with the code.
 
-**Tools:** `usajobs_search_openings`, `usajobs_get_announcement`, `usajobs_search_history`, `usajobs_list_reference`, and with SQL on (`CANVAS_PROVIDER_TYPE`, `duckdb` unless set) `usajobs_dataframe_describe`, `usajobs_dataframe_query`, and, off by default, `usajobs_dataframe_drop`. No resources or prompts, and no auth scopes, since all of the data is public.
+**Tools:** `usajobs_search_openings`, `usajobs_get_announcement`, `usajobs_search_history`, `usajobs_list_reference`, and with SQL on (`CANVAS_PROVIDER_TYPE`, `duckdb` unless set) `usajobs_dataframe_describe`, `usajobs_dataframe_query`, and, off by default, `usajobs_dataframe_drop`. It defines no resources or prompts; the one entry in `resources/list` is the published skill, `skills/usajobs-guide/`. No auth scopes, since all of the data is public.
 
 **Services.** Each stateful one has an `init…()` called in `setup()`, a `get…()`, and a `dispose…()` called in `teardown()`, the client's last, since the others' loads wait in its queue.
 
@@ -139,7 +139,7 @@ Add a tool to `buildToolDefinitions()` in `definitions/index.ts`, and its senten
 
 ### Resource and prompt
 
-This server has neither, by decision (`docs/design.md` § Resources, § Prompts). The `add-resource` and `add-prompt` skills have the patterns.
+This server defines neither, by decision (`docs/design.md` § Resources, § Prompts). The framework serves each folder in `skills/` as a resource. The `add-resource` and `add-prompt` skills have the patterns.
 
 ### Server config
 
