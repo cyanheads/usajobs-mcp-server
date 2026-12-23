@@ -24,6 +24,7 @@ await createApp({
   title: 'usajobs-mcp-server',
   instructions: buildInstructions(gates),
   tools: buildToolDefinitions(gates),
+  skills: 'skills',
   // No tool asks the caller for input mid-call, so any instance can serve any request.
   sessionMode: 'stateless',
   // Sends nothing unless the user turns usage reports on.
