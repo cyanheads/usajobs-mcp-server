@@ -29,81 +29,85 @@
 
 ## Overview
 
-US federal civilian job announcements from USAJOBS. Each one names the groups it accepts, called hiring paths (the public, veterans, current federal employees, one agency's own staff, and others), and agencies reject applications from anyone else. Search the open ones by group, including those closed to the public, read any announcement in full, and count past announcements, for the whole government or by occupation and agency. Runs as a stdio process, a local Streamable HTTP server, or the public hosted endpoint above, with no API key.
-
-This is an unofficial service. It is not operated, sponsored, or endorsed by the US Office of Personnel Management (OPM), which runs USAJOBS.
+US federal job openings from USAJOBS, including those closed to the public. Search as a veteran, military spouse, or federal employee, read announcements in full, and see how often an agency has posted a job since 2017 and at what pay. No API key needed.
 
 ### Tools
 
 | Tool | Description |
 |:---|:---|
-| `usajobs_search_openings` | Search open announcements by who may apply, occupation, agency, place, grade, and pay |
-| `usajobs_get_announcement` | Read one announcement in full, open or closed, by control number, announcement number, or usajobs.gov link |
-| `usajobs_search_history` | Count and list announcements opened since 2017, for the whole government or by occupational series, agency, or both, with yearly totals, cancellations, and advertised pay |
-| `usajobs_list_reference` | Look up hiring paths, agencies, series, pay plans, grades, and statuses, and how current the data is |
-| `usajobs_dataframe_describe` | List the tables, columns, and row counts of a staged history result |
-| `usajobs_dataframe_query` | Run one read-only SQL SELECT over staged history tables |
-| `usajobs_dataframe_drop` | Drop a staged history result before it expires; opt-in via `USAJOBS_DATAFRAME_DROP_ENABLED=true` |
+| `usajobs_search_openings` | Search open jobs by who may apply, occupation, agency, place, grade, and pay |
+| `usajobs_get_announcement` | Read one announcement in full, open or closed, from its number or its usajobs.gov link |
+| `usajobs_search_history` | Count and list announcements since 2017 for an occupation, an agency, or the whole government, with cancellations and advertised pay |
+| `usajobs_list_reference` | Look up hiring paths, agencies, occupational series, pay plans, grades, and statuses |
+| `usajobs_dataframe_describe` | List the SQL tables and columns of a history result |
+| `usajobs_dataframe_query` | Run a read-only SQL SELECT over history results |
+| `usajobs_dataframe_drop` | Drop a history result's SQL tables early; not listed unless `USAJOBS_DATAFRAME_DROP_ENABLED=true` |
+
+Ships the [`usajobs-guide`](./skills/usajobs-guide/SKILL.md) agent skill (`skill://usajobs-guide/SKILL.md`): what to check before telling someone they can apply, or reporting pay and hiring trends.
 
 ## Capability reference
 
 ### `usajobs_search_openings` <sub>tool</sub>
 
-- With no `hiring_paths`, returns jobs open to the public. Naming groups (`vet`, `fed-competitive`, `mspouse`, `disability`, and others, or `any`) adds the jobs limited to them; `current_agency` adds that agency's internal announcements, and `targeted_only` drops the jobs the public can also apply to
-- Filters: `keywords`, `series`, `agencies`, `states`, `city`, `country`, `remote`, `pay_plan`, `grade_min` / `grade_max`, `salary_min`, `appointment_types`, `work_schedules`, `clearances`, `supervisory`, `travel_max`, `service_types`, `opened_since`, `closes_by`; `city` takes one city or a list, each alone or with its state or country; `sort` is `newest`, `closing_soon`, or `salary`; up to 1,000 per page (default 25), continued with `cursor`
-- `keywords` match the title, series name, agency, department, and office, never the announcement text, so a four-digit `series` covers an occupation better, and a group such as `0800` a whole field; `related_series` suggests which. The start of a word is enough, and a plural finds the singular (`nurses` finds Nurse)
-- An empty search says which keyword is to blame and offers `states` or `city` for one that is a place. A retired agency or series code is named, with where to look instead
-- `limited_to_others` counts the matches that accept none of your groups, and `could_not_compare` those a filter had nothing to judge by
+- `hiring_paths` names the applicant's groups, such as `vet`, `mspouse`, `fed-competitive`, `student`, or `disability`, and adds the jobs limited to them. Without it you get the jobs open to the public; `any` covers every group
+- `current_agency` adds jobs open only to that agency's own staff, and `targeted_only` drops those the public can also apply to. `limited_to_others` counts the matches that accept none of the groups you named
+- Filter by job (`series`, `agencies`, `keywords`, `clearances`, `travel_max`), place (`states`, `city`, `country`, `remote`), pay (`grade_min`, `grade_max`, `pay_plan`, `salary_min`), dates (`opened_since`, `closes_by`), and more
+- `keywords` match titles, series names, and agency and office names, not the announcement text. A four-digit `series` covers an occupation better, and a group such as `0800` a whole field
+- There is no search by distance, and telework can't be filtered: only the announcement text says whether it is allowed
+- `sort` is `newest` (default), `closing_soon`, or `salary`; up to 1,000 rows per page (default 25), continued with `cursor`
+- IT jobs in Texas at GS-12 and above, for a veteran: `{ "hiring_paths": ["vet"], "series": ["2210"], "states": ["TX"], "grade_min": "12" }`
 
 ---
 
 ### `usajobs_get_announcement` <sub>tool</sub>
 
-- `id` is a nine-digit control number, an announcement number as printed, or a usajobs.gov job link; `sections` picks parts of the text (`summary`, `duties`, `requirements`, `qualifications`, `education`, `documents`, `how_to_apply`, `evaluation`, `other`), all by default
-- Returns who may apply, with the agency's own clarification (often narrower than the groups), and the text converted from the agency's HTML to Markdown; the official version is at `url`. `text_status` is `complete`, `none_published`, or `unavailable`
-- An unknown number returns `found: false` with `guidance`, and an announcement number that covers several postings adds `candidates` to choose from
+- `id` is a nine-digit control number, an announcement number as printed, or a usajobs.gov job link. `sections` limits the text to parts such as `duties`, `qualifications`, or `how_to_apply`
+- Returns pay, dates, every location, who may apply, and the text in Markdown; the official version is at `url`. `agency_clarification` is the agency's own wording on who may apply, often narrower than the groups
+- `text_status` is `complete`, `none_published`, or `unavailable`. An unknown number returns `found: false`, and one shared by several postings adds `candidates` to choose from
 
 ---
 
 ### `usajobs_search_history` <sub>tool</sub>
 
-- Takes `series`, `agencies`, or both, at most five series-agency combinations, or neither for the whole government. A group of series needs agencies beside it, and then each agency counts as one. `opened_from` / `opened_to` set the window (default: January 1 three years back through today); `keywords`, `states`, `city`, `pay_plan`, `grade_min` / `grade_max`, and `statuses` (such as `job-canceled`) narrow the result
-- Counts are reliable from March 2017 on; most announcements that closed earlier are missing
-- A retired agency or series code is named, with where to look instead
-- The first page has counts by year (with statuses and `canceled_share`), the 40 largest pay groups, and the top 10 agencies and series, or as many of each as `summary_limit` asks for, up to 1,000; rows come up to 1,000 per page (default 25), continued with `cursor`
-- A scope over 10,000 announcements returns `status: "too_broad"` with counts in `window_counts`, by calendar year for the whole government or a single combination, and `notice` names the filters the counts leave out; a search that runs out of time fails as `history_incomplete`, and repeating the same call continues it
-- With SQL on, every match is also staged as four tables (announcements, locations, hiring paths, series) under the name in `dataset`
+- Takes `series`, `agencies`, or both, up to five combinations, or neither for the whole government. A series group such as `0800` needs an agency beside it
+- `opened_from` and `opened_to` set the window, by default from January 1 three years back through today. Counts are reliable from March 2017 on
+- Narrow with `keywords`, `states`, `city`, `pay_plan`, `grade_min`, `grade_max`, or `statuses` (such as `job-canceled`)
+- The first page counts announcements by year and outcome, with median advertised pay by grade and the largest agencies and series. `summary_limit` (up to 1,000) lengthens those lists; rows come up to 1,000 per page (default 25)
+- Over 10,000 announcements you get counts only (`status: "too_broad"`). The whole government passes that in one to three weeks
+- A large search can take two or three calls: on `history_incomplete`, repeat the same call and it continues
+- One announcement can fill many positions or none, and many statuses are never finalized. So hires can't be counted, and canceled counts are a minimum
+- Aerospace engineering jobs NASA has announced since 2023: `{ "series": ["0861"], "agencies": ["NASA"], "opened_from": "2023-01-01" }`
 
 ---
 
 ### `usajobs_list_reference` <sub>tool</sub>
 
-- `topic` is `hiring_paths`, `agencies`, `series`, `pay_plans`, `grades`, `statuses`, or `coverage`; `filter` takes a code, an acronym, or words from the name (a series group such as `0800` lists its series); `parent` lists the agencies of one department (`HS`, `DHS`, or `Homeland Security`); up to 1,000 per page (default 25), continued with `cursor`
-- Agencies, series, pay plans, and hiring paths carry `open_announcements` when the server has a recent listing, and `sort: "open_announcements"` puts the largest first; `coverage` says how old that listing is
+- `topic` is `hiring_paths`, `agencies`, `series`, `pay_plans`, `grades`, `statuses`, or `coverage`, which says how recent the data is
+- `filter` takes a code, an acronym, or words from the name, and `parent` lists the agencies of one department, such as `DHS`. For `series`, word filters also check open job titles and return `related_series` when a listing is loaded
+- Hiring paths, agencies, series, and pay plans show `open_announcements` when a recent listing is loaded, and `sort: "open_announcements"` puts the largest first. Up to 1,000 per page (default 25), continued with `cursor`
 
 ---
 
 ### `usajobs_dataframe_describe` <sub>tool</sub>
 
-- `dataset` is the name `usajobs_search_history` returned, or one of its table names; no tool lists datasets, so keep the name
-- Returns each table's columns, types, and row count, the filters that produced it, and `expires_at` (six hours from staging at most)
-- Not listed when `CANVAS_PROVIDER_TYPE=none`
+- `dataset` is the name on the first page of a `usajobs_search_history` result; no tool lists datasets, so keep it
+- Each dataset holds every match in four tables: announcements, locations, hiring paths, and series. Returns their columns, types, and row counts
+- `expires_at` is six hours after the search; a dataset can go sooner when newer ones need the room
 
 ---
 
 ### `usajobs_dataframe_query` <sub>tool</sub>
 
-- One DuckDB SELECT in `sql`, up to 10,000 characters; a dataset's tables join on `control_number`, and one query can combine several datasets
-- Up to 1,000 rows per call (default 25), paged in the SQL with `ORDER BY`, `LIMIT`, and `OFFSET`; a query is stopped after 30 seconds, and a result over 10 MB is refused
-- Writes, files, settings, system catalogs, and some functions are refused as `sql_not_allowed`
-- Not listed when `CANVAS_PROVIDER_TYPE=none`
+- One DuckDB SELECT in `sql`, up to 10,000 characters. Tables join on `control_number`, and one query can combine several datasets
+- Up to 1,000 rows per call (default 25); page with `ORDER BY`, `LIMIT`, and `OFFSET` in the SQL. A query stops after 30 seconds, and a result over 10 MB is refused
+- Writes, files, settings, and system catalogs are refused as `sql_not_allowed`
 
 ---
 
 ### `usajobs_dataframe_drop` <sub>tool</sub>
 
-- Drops all of one dataset's tables; `dropped: false` when there is none by that name
-- Listed only with `USAJOBS_DATAFRAME_DROP_ENABLED=true` and SQL on
+- Drops all tables of one `dataset`; `dropped: false` when there is none by that name
+- Needs `USAJOBS_DATAFRAME_DROP_ENABLED=true`; datasets also expire on their own
 
 ## Features
 
@@ -111,20 +115,17 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 
 USAJOBS-specific:
 
-- Reads the keyless USAJOBS archive, which includes the announcements closed to the public that the keyed USAJOBS Search API leaves out
-- Openings come from a listing refreshed about every three hours (over stdio, when a search finds it older than that) and saved to disk. The first load takes a minute or more: until then a search that names a single series or an agency is usually answered live, and others can fail as `snapshot_loading`, so repeat the call
-- USAJOBS can be slow. Requests are paced, at most four at a time, and a large history search can take two or three calls
-- Agencies resolve from a code, acronym, or name, series from a code (also with a pay plan in front, as in `GS-2210`), group, or name, and states from a code or name; an unknown or ambiguous value returns candidates
-- Read-only: applications are made on usajobs.gov. There is no search of the full announcement text and none by distance from a place
-- An announcement is not a position: one can fill many or none. Many statuses are never finalized, so canceled counts are a floor and hires can't be counted, and pay is what was advertised, not what anyone was paid
+- Reads the keyless USAJOBS archive, which includes jobs closed to the public. The keyed [Search API](https://developer.usajobs.gov/api-reference/get-api-search) returns those only with special authorization
+- Openings come from a saved listing, refreshed about every three hours. Over stdio the refresh starts when a search finds the listing older than that
+- Agencies, series, and states can be given as codes or names, such as `VA`, `Forest Service`, or `GS-2210`. An unknown or ambiguous value fails with suggestions
+- It doesn't submit applications; people apply on usajobs.gov
 
 Agent-friendly output:
 
-- Provenance on every response with data: `source`, the time it was read (`as_of` or `retrieved_at`), and each announcement's official `url`, the attribution OPM encourages in its [API terms](https://developer.usajobs.gov/guides/terms-of-service), which allow reuse of the data without prior approval
-- Uncertainty stays visible: fields USAJOBS left out are absent, and announcements a filter could not judge are counted in `could_not_compare`
-- A skill for the calling agent, `usajobs-guide`: which groups to search for, where eligibility is written, how to read pay for one city, and when hiring counts can be compared. It comes with the plugin and is served to MCP clients that read skills
-- Empty results name the filters whose removal would find the most
-- Groups are reported as published, and no response says whether a person is eligible or qualified
+- Provenance: responses carry `source`, the time the data was read (`as_of` or `retrieved_at`), and each announcement's official `url`
+- Uncertainty stays visible: fields USAJOBS left out are absent, and `could_not_compare` counts announcements that lack what a filter needs
+- Empty searches say which filter or keyword to drop, and point to `city` or `states` when a keyword is a place
+- Hiring paths are reported as published. No response says whether a person is eligible or qualified
 
 ## Getting started
 
@@ -153,11 +154,11 @@ For other clients, add this to the MCP config file:
 }
 ```
 
-No API key or setting is required. The Claude Desktop bundle (`.mcpb`) leaves out the DuckDB binary, so it runs without the dataframe tools; for those, use the config above. For Docker or a source build, see [Running the server](#running-the-server).
+No setting is required. On a first run, or when the saved listing of openings is over 36 hours old, the first search starts loading a new one, which takes a minute or more. Until it is in, a search that names a series or an agency is usually answered without it; others can fail as `snapshot_loading`, so repeat the call.
+
+The `.mcpb` bundle for Claude Desktop runs without SQL: the `usajobs_dataframe_*` tools are not listed. For Docker or a source build, see [Running the server](#running-the-server).
 
 ## Configuration
-
-Every variable is optional.
 
 | Variable | Description | Default |
 |:---|:---|:---|
@@ -169,7 +170,7 @@ Every variable is optional.
 | `MCP_HTTP_HOST` | HTTP server host. | `127.0.0.1` |
 | `MCP_HTTP_PORT` | HTTP server port. | `3010` |
 | `MCP_SESSION_MODE` | HTTP session mode: `stateless`, `stateful`, or `auto`. | `stateless` |
-| `MCP_AUTH_MODE` | Authentication: `none`, `jwt`, or `oauth`. With `none`, all HTTP callers share one SQL canvas, and anyone who has a dataset's name can query it. | `none` |
+| `MCP_AUTH_MODE` | Authentication: `none`, `jwt`, or `oauth`. With `none`, any HTTP caller who has a dataset's name can query it. | `none` |
 | `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
 | `LOGS_DIR` | Directory for log files. Use an absolute path. | `<app-root>/logs` |
 | `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
@@ -217,7 +218,9 @@ Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
 docker run --rm -p 127.0.0.1:3010:3010 -v usajobs-cache:/usr/src/app/.cache ghcr.io/cyanheads/usajobs-mcp-server:latest
 ```
 
-The image defaults to HTTP transport on port 3010, stateless session mode, and logs to `/var/log/usajobs-mcp-server`. The volume keeps the saved copy of openings when the container is replaced. Authentication is off by default, so set `MCP_AUTH_MODE` before publishing the port beyond your machine. To run it over stdio from an MCP client, use `"command": "docker"` with `"args": ["run", "-i", "--rm", "-e", "MCP_TRANSPORT_TYPE=stdio", "-v", "usajobs-cache:/usr/src/app/.cache", "ghcr.io/cyanheads/usajobs-mcp-server:latest"]`. To build locally, `docker build -t usajobs-mcp-server .`; OpenTelemetry peer dependencies are installed by default, and `--build-arg OTEL_ENABLED=false` omits them.
+The image defaults to HTTP transport on port 3010, stateless session mode, and logs to `/var/log/usajobs-mcp-server`. The volume keeps the saved copy of openings when the container is replaced. Authentication is off by default, so set `MCP_AUTH_MODE` before publishing the port beyond your machine.
+
+To run it over stdio from an MCP client, use `"command": "docker"` with `"args": ["run", "-i", "--rm", "-e", "MCP_TRANSPORT_TYPE=stdio", "-v", "usajobs-cache:/usr/src/app/.cache", "ghcr.io/cyanheads/usajobs-mcp-server:latest"]`. To build locally, `docker build -t usajobs-mcp-server .`; OpenTelemetry peer dependencies are installed by default, and `--build-arg OTEL_ENABLED=false` omits them.
 
 ## Project structure
 
@@ -258,3 +261,7 @@ bun run test
 ## License
 
 This project is licensed under the Apache 2.0 License. See the [LICENSE](./LICENSE) file for details.
+
+USAJOBS data can be reused without prior approval under OPM's [API terms](https://developer.usajobs.gov/guides/terms-of-service). They ask you to name USAJOBS as the source, link the official announcement, give the date the data was retrieved, and say that your product is unofficial.
+
+This is an unofficial service. It is not operated, sponsored, approved, or endorsed by the US Office of Personnel Management (OPM), which runs USAJOBS.
