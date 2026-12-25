@@ -20,6 +20,10 @@ import { buildPlaceTest, type NamedPlace, placeNamer } from './place-filter.js';
 import { spaceWords, toWords } from './word-match.js';
 
 const ANY_OF = new Intl.ListFormat('en-US', { type: 'disjunction' });
+const ALL_OF = new Intl.ListFormat('en-US', { type: 'conjunction' });
+
+/** A keyword token prefixed with `-`, minus `−` (U+2212), or en-dash `–` (U+2013) before a word. */
+const MINUS_TOKEN = /^[-\u2212\u2013][\p{L}\p{N}]/u;
 
 /** The longest name of a place that is looked for, in words. Those of cities reach six. */
 const MAX_NAME_WORDS = 8;
@@ -86,6 +90,43 @@ export function findWaysOut(search: FinishedSearch): WaysOut {
         ? undefined
         : describeUnused(rows, unseen, names),
   };
+}
+
+/** Options for {@link explainMinusKeywords}. */
+export interface MinusKeywordOptions {
+  /** Whether the calling tool has a `supervisory` parameter (`usajobs_search_openings`, not history). */
+  readonly hasSupervisoryFilter?: boolean | undefined;
+}
+
+/**
+ * Warns when `keywords` has a token prefixed with `-`, `−` (U+2212), or `–` (U+2013) before a
+ * word. Matching stays unchanged so pasted hyphenated titles keep working, while callers trying to
+ * exclude a word learn it was required instead.
+ */
+export function explainMinusKeywords(
+  { keywords, supervisory }: Pick<FilterQuery, 'keywords' | 'supervisory'>,
+  { hasSupervisoryFilter = false }: MinusKeywordOptions = {},
+): string[] {
+  if (keywords === undefined) return [];
+  const terms = [
+    ...new Set(
+      keywords
+        .split(/[\s,;]+/u)
+        .filter((token) => MINUS_TOKEN.test(token))
+        .map((token) => toWords(token).join(' '))
+        .filter((term) => term !== ''),
+    ),
+  ];
+  if (terms.length === 0) return [];
+  const listed = ALL_OF.format(terms.map(quote));
+  const verb = terms.length > 1 ? 'were' : 'was';
+  const supervisoryHint =
+    hasSupervisoryFilter && supervisory === undefined && terms.includes('supervisory')
+      ? ' To exclude supervisory jobs, set supervisory to false.'
+      : '';
+  return [
+    `Every keyword has to match; a minus sign doesn't leave a word out, so ${listed} ${verb} required.${supervisoryHint}`,
+  ];
 }
 
 /**

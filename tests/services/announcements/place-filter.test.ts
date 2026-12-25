@@ -7,9 +7,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Place } from '@/services/announcements/announcement.js';
 import {
+  bareRegion,
   buildPlaceTest,
   cityFinder,
   countryKey,
+  isRegion,
   type NamedPlace,
   type PlaceQuery,
   placeNamer,
@@ -384,6 +386,182 @@ describe('country', () => {
   it('gives an unknown code back as it is', () => {
     expect(countryKey('ZQ')).toBe('zq');
   });
+
+  it.each([
+    ['FE', false],
+    ['ZQ', false],
+    ['ZZ', false],
+    ['XA', false],
+    ['XB', false],
+    ['EU', false],
+    ['EZ', false],
+    ['UN', false],
+    ['QO', false],
+    ['DC', true],
+    ['PR', true],
+    ['Puerto Rico', true],
+    ['GU', true],
+    ['VI', true],
+    ['AS', true],
+    ['MP', true],
+    ['JP', true],
+    ['Germany', true],
+    ['USA', true],
+  ])('isRegion(%j) is %s', (name, expected) => {
+    expect(isRegion(name)).toBe(expected);
+  });
+
+  it.each<[string, { state: string | undefined; country: string | undefined } | undefined]>([
+    ['DC', { state: 'District of Columbia', country: undefined }],
+    ['D.C.', { state: 'District of Columbia', country: undefined }],
+    ['District of Columbia', { state: 'District of Columbia', country: undefined }],
+    ['PR', { state: 'Puerto Rico', country: undefined }],
+    ['Puerto Rico', { state: 'Puerto Rico', country: undefined }],
+    ['GU', { state: 'Guam', country: undefined }],
+    ['Guam', { state: 'Guam', country: undefined }],
+    ['VI', { state: 'Virgin Islands', country: undefined }],
+    ['US Virgin Islands', { state: 'Virgin Islands', country: undefined }],
+    ['U.S. Virgin Islands', { state: 'Virgin Islands', country: undefined }],
+    ['AS', { state: 'American Samoa', country: undefined }],
+    ['MP', { state: 'Northern Mariana Islands', country: undefined }],
+    ['DE', { state: 'Delaware', country: 'germany' }],
+    ['CA', { state: 'California', country: 'canada' }],
+    ['Georgia', { state: 'Georgia', country: 'georgia' }],
+    ['Germany', { state: undefined, country: 'germany' }],
+    ['US', { state: undefined, country: 'united states' }],
+    ['USA', { state: undefined, country: 'united states' }],
+    ['United States', { state: undefined, country: 'united states' }],
+    ['West Virginia', { state: 'West Virginia', country: undefined }],
+    ['New Mexico', { state: 'New Mexico', country: undefined }],
+    ['South Korea', { state: undefined, country: 'south korea' }],
+    // Exclusions: city+code, comma forms, city+region, non-regions.
+    ['Washington DC', undefined],
+    ['Washington D.C.', undefined],
+    ['Washington, DC', undefined],
+    ['New York, NY', undefined],
+    ['Portland Oregon', undefined],
+    ['Kansas City', undefined],
+    ['Santa Fe', undefined],
+    ['ZQ', undefined],
+    ['ZZ', undefined],
+    ['EU', undefined],
+  ])('bareRegion(%j) is %o', (city, expected) => {
+    expect(bareRegion(city)).toEqual(expected);
+  });
+});
+
+describe('comma-less city with state, territory, or country', () => {
+  it.each<[typed: string, place: Place]>([
+    ['Portland Oregon', inUs('Portland', 'Oregon')],
+    ['Kansas City Missouri', inUs('Kansas City', 'Missouri')],
+    ['San Antonio Texas', inUs('San Antonio', 'Texas')],
+    ['San Juan Puerto Rico', inUs('San Juan', 'Puerto Rico')],
+    ['San Juan PR', inUs('San Juan', 'Puerto Rico')],
+    ['Hagatna Guam', inUs('Hagatna', 'Guam')],
+    ['Hagatna GU', inUs('Hagatna', 'Guam')],
+    ['Saint Thomas US Virgin Islands', inUs('Saint Thomas', 'Virgin Islands')],
+    ['Saint Thomas VI', inUs('Saint Thomas', 'Virgin Islands')],
+    ['Pago Pago American Samoa', inUs('Pago Pago', 'American Samoa')],
+    ['Saipan Northern Mariana Islands', inUs('Saipan, Mariana Island', 'Northern Mariana Islands')],
+    ['Washington District of Columbia', inUs('Washington', 'District of Columbia')],
+    ['Washington District of Columbia', inUs('Washington Navy Yard', 'District of Columbia')],
+    ['Charleston South Carolina', inUs('Charleston', 'South Carolina')],
+    ['Albuquerque New Mexico', inUs('Albuquerque', 'New Mexico')],
+    ['Atlanta Georgia', inUs('Atlanta', 'Georgia')],
+    ['Tbilisi Georgia', abroad('Tbilisi', 'Georgia')],
+    ['Seattle USA', inUs('Seattle', 'Washington')],
+    ['Seattle US', inUs('Seattle', 'Washington')],
+    ['Seattle United States', inUs('Seattle', 'Washington')],
+    ['Seattle the United States', inUs('Seattle', 'Washington')],
+    ['Vicenza Italy', abroad('Vicenza', 'Italy')],
+    ['Vicenza IT', abroad('Vicenza', 'Italy')],
+    ['Ramstein Germany', abroad('Ramstein', 'Germany')],
+    ['Ramstein DE', abroad('Ramstein', 'Germany')],
+    ['Yokosuka Japan', abroad('Yokosuka', 'Japan')],
+    ['Yokosuka JP', abroad('Yokosuka Naval Base', 'Japan')],
+    ['Kadena Japan', abroad('Kadena Air Base Okinawa', 'Japan')],
+    ['Misawa Japan', abroad('Misawa AFB', 'Japan')],
+    ['Sigonella Italy', abroad('Sigonella Sicily', 'Italy')],
+    ['Camp Humphreys South Korea', abroad('Camp Humphreys', 'South Korea')],
+    ['Lakenheath UK', abroad('Lakenheath', 'United Kingdom')],
+    ['St. Louis Missouri', inUs('Saint Louis', 'Missouri')],
+    ['Fort Worth Texas', inUs('Fort Worth', 'Texas')],
+    ['Mount Vernon Washington', inUs('Mount Vernon', 'Washington')],
+    ['Port Angeles Washington', inUs('Port Angeles', 'Washington')],
+    ['West Palm Beach Florida', inUs('West Palm Beach', 'Florida')],
+    ['New York New York', inUs('New York', 'New York')],
+    ['Virginia Beach Virginia', inUs('Virginia Beach', 'Virginia')],
+    ['California, MD', inUs('California', 'Maryland')],
+    ['Indiana, PA', inUs('Indiana', 'Pennsylvania')],
+    ['California MD', inUs('California', 'Maryland')],
+    ['Indiana PA', inUs('Indiana', 'Pennsylvania')],
+  ])('"%s" matches %o', (city, place) => {
+    expect(judge({ city }, place)).toBe('pass');
+  });
+
+  it.each<[typed: string, place: Place]>([
+    ['Portland Oregon', inUs('Portland', 'Maine')],
+    ['Vicenza Italy', inUs('Vicenza', 'Texas')],
+    ['New York New York', inUs('New York', 'California')],
+    ['Virginia Beach Virginia', inUs('Virginia Beach', 'Texas')],
+    // Single generic modifier prefixes never split.
+    ['Port Washington', inUs('Port Angeles', 'Washington')],
+    ['Mount Washington', inUs('Mount Vernon', 'Washington')],
+    ['Mt. Washington', inUs('Mount Vernon', 'Washington')],
+    ['Fort Washington', inUs('Fort Lewis', 'Washington')],
+    ['Ft. Washington', inUs('Fort Lewis', 'Washington')],
+    ['Lake Washington', inUs('Lake Stevens', 'Washington')],
+    ['North Washington', inUs('North Bonneville', 'Washington')],
+    ['East Washington', inUs('East Wenatchee', 'Washington')],
+    ['Camp Washington', inUs('Camp Murray', 'Washington')],
+    ['West Florida', inUs('West Palm Beach', 'Florida')],
+    ['South Florida', inUs('South Miami', 'Florida')],
+    ['West Jordan', abroad('West Amman', 'Jordan')],
+    ['South Jordan', abroad('South Amman', 'Jordan')],
+    ['Mount Lebanon', abroad('Mount Beirut', 'Lebanon')],
+    ['Santa Fe', inUs('Santa Ana', 'California')],
+    // Bare multi-word regions never split.
+    ['West Virginia', inUs('West Point', 'Virginia')],
+    ['New Mexico', abroad('New Town', 'Mexico')],
+    ['New Jersey', inUs('New Brunswick', 'New Jersey')],
+    ['South Korea', abroad('South Seoul', 'South Korea')],
+  ])('"%s" does not falsely match %o', (city, place) => {
+    expect(judge({ city }, place)).toBe('fail');
+  });
+
+  it.each<[typed: string, negotiableOutcome: 'fail' | 'unknown']>([
+    ['Tokyo Japan', 'fail'],
+    ['Tokyo JP', 'fail'],
+    ['Vicenza Italy', 'fail'],
+    ['Vicenza IT', 'fail'],
+    ['Ramstein Germany', 'fail'],
+    ['Yokosuka Japan', 'fail'],
+    ['Yokosuka JP', 'fail'],
+    ['Lakenheath UK', 'fail'],
+    ['Camp Humphreys South Korea', 'fail'],
+    // Domestic states, territories, US country, and unsplit modifier cities stay domestic.
+    ['Portland Oregon', 'unknown'],
+    ['Seattle USA', 'unknown'],
+    ['Seattle US', 'unknown'],
+    ['San Juan Puerto Rico', 'unknown'],
+    ['San Juan PR', 'unknown'],
+    ['Hagatna Guam', 'unknown'],
+    ['Hagatna GU', 'unknown'],
+    ['Saint Thomas US Virgin Islands', 'unknown'],
+    ['West Jordan', 'unknown'],
+    ['South Jordan', 'unknown'],
+    ['Mount Lebanon', 'unknown'],
+    ['Tbilisi Georgia', 'unknown'],
+    ['Ramstein DE', 'unknown'],
+    ['Washington DC', 'unknown'],
+    ['Washington District of Columbia', 'unknown'],
+    ['West Virginia', 'unknown'],
+    ['New Mexico', 'unknown'],
+    ['New Jersey', 'unknown'],
+  ])('"%s" treats a US negotiable place as %s (and remote accordingly)', (city, outcome) => {
+    expect(judge({ city }, NEGOTIABLE)).toBe(outcome);
+    expect(judge({ city, remote: true }, REMOTE)).toBe(outcome === 'fail' ? 'fail' : 'pass');
+  });
 });
 
 describe('remote', () => {
@@ -416,4 +594,18 @@ it('keeps places apart that share all but one part', () => {
     inUs('Naples', 'Florida'),
   ];
   expect(places.map((place) => test?.(place))).toEqual(['pass', 'fail', 'fail', 'unknown', 'pass']);
+});
+
+it('matches repeated-word city and state identically with or without a comma', () => {
+  for (const city of ['Kansas City, Kansas', 'Kansas City Kansas']) {
+    expect(judge({ city }, inUs('Kansas City', 'Kansas'))).toBe('pass');
+    expect(judge({ city }, inUs('Kansas City', 'Missouri'))).toBe('fail');
+  }
+  for (const city of ['New York, New York', 'New York New York']) {
+    expect(judge({ city }, inUs('New York', 'New York'))).toBe('pass');
+    expect(judge({ city }, inUs('New York', 'California'))).toBe('fail');
+  }
+  expect(judge({ city: 'Pentagon, Arlington' }, inUs('Pentagon, Arlington', 'Virginia'))).toBe(
+    'pass',
+  );
 });

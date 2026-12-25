@@ -6,9 +6,14 @@
 
 import { describe, expect, it } from 'vitest';
 import { filterFields } from '@/mcp-server/tools/shared/filter-fields.js';
-import { explainUnlistedCities } from '@/services/announcements/city-notices.js';
+import {
+  type CityNoticeOptions,
+  explainUnlistedCities,
+} from '@/services/announcements/city-notices.js';
+import { filterRows } from '@/services/announcements/filter-rows.js';
+import type { FilterQuery } from '@/services/announcements/filters.js';
 import { buildPlaceTest, type PlaceQuery } from '@/services/announcements/place-filter.js';
-import { location, toAnnouncement } from '../../helpers/announcements.js';
+import { location, NAMES, openTo, toAnnouncement } from '../../helpers/announcements.js';
 
 const LISTED = [
   ['Seattle', 'Washington'],
@@ -76,6 +81,10 @@ describe('a city that nothing lists', () => {
     ['Location Negotiable'],
     ['Winston-Salem'],
     ['Truth or Consequences'],
+    ['Portland Oregon'],
+    ['Tokyo Japan'],
+    ['Tokyo JP'],
+    [['Seattle', 'Portland Oregon']],
     [undefined],
   ])('is not there to name in %j', (city) => {
     expect(explain(city)).toEqual([]);
@@ -179,5 +188,141 @@ describe('text that is several cities', () => {
     const explainPairs = (count: number) => explainUnlistedCities(towns, { city: pairs(count) });
     expect(explainPairs(30)).toHaveLength(2);
     expect(explainPairs(31)).toHaveLength(1);
+  });
+});
+
+describe('bare state, territory, postal code, or country given as city', () => {
+  const regionRows = [
+    toAnnouncement({
+      positionTitle: 'Nurse',
+      positionlocations: [location('Seattle', 'Washington')],
+    }),
+    toAnnouncement({
+      positionTitle: 'Nurse',
+      positionlocations: [location('Tacoma', 'Washington')],
+    }),
+    toAnnouncement({
+      positionTitle: 'Nurse',
+      positionlocations: [location('Washington', 'District of Columbia')],
+    }),
+    toAnnouncement({
+      positionTitle: 'Clerk',
+      positionlocations: [location('Washington', 'District of Columbia')],
+    }),
+    toAnnouncement({
+      positionTitle: 'Clerk',
+      positionlocations: [location('District of Columbia', 'District of Columbia')],
+    }),
+    toAnnouncement({ positionlocations: [location('San Juan', 'Puerto Rico')] }),
+    toAnnouncement({ positionlocations: [location('Hagatna', 'Guam')] }),
+    toAnnouncement({ positionlocations: [location('Saint Thomas', 'Virgin Islands')] }),
+    toAnnouncement({ positionlocations: [location('Pago Pago', 'American Samoa')] }),
+    toAnnouncement({ positionlocations: [location('Saipan', 'Northern Mariana Islands')] }),
+    toAnnouncement({ positionlocations: [location('Miami', 'Florida')] }),
+    toAnnouncement({ positionlocations: [location('Hawaii National Park', 'Hawaii')] }),
+    toAnnouncement({ positionlocations: [location('Honolulu', 'Hawaii')] }),
+    toAnnouncement({ positionlocations: [location('Texas City', 'Texas')] }),
+    toAnnouncement({ positionlocations: [location('Austin', 'Texas')] }),
+    toAnnouncement({ positionlocations: [location('Virginia Beach', 'Virginia')] }),
+    toAnnouncement({ positionlocations: [location('Richmond', 'Virginia')] }),
+    toAnnouncement({ positionlocations: [location('New York', 'New York')] }),
+    toAnnouncement({ positionlocations: [location('Albany', 'New York')] }),
+    toAnnouncement({ positionlocations: [location('Dover', 'Delaware')] }),
+    toAnnouncement({ positionlocations: [location('San Diego', 'California')] }),
+    toAnnouncement({ positionlocations: [location('Los Angeles', 'California')] }),
+    toAnnouncement({ positionlocations: [location('Atlanta', 'Georgia')] }),
+    toAnnouncement({ positionlocations: [location('Ramstein', null, 'Germany')] }),
+    toAnnouncement({ positionlocations: [location('Landstuhl', null, 'Germany')] }),
+    toAnnouncement({ positionlocations: [location('Ottawa', null, 'Canada')] }),
+    toAnnouncement({ positionlocations: [location('Tbilisi', null, 'Georgia')] }),
+    toAnnouncement({
+      ...openTo('Veterans'),
+      positionlocations: [location('Boise', 'Idaho')],
+    }),
+  ];
+
+  const explainWith = (query: FilterQuery, options: CityNoticeOptions = {}) => {
+    const filtered = filterRows(regionRows, query, NAMES);
+    return explainUnlistedCities(regionRows, query, {
+      filtered,
+      hasCountryFilter: true,
+      ...options,
+    });
+  };
+
+  it.each<[string, string]>([
+    ['DC', 'With "dc" as states instead, 3 match.'],
+    ['District of Columbia', 'With "district of columbia" as states instead, 3 match.'],
+    ['Puerto Rico', 'With "puerto rico" as states instead, 1 matches.'],
+    ['PR', 'With "pr" as states instead, 1 matches.'],
+    ['GU', 'With "gu" as states instead, 1 matches.'],
+    ['VI', 'With "vi" as states instead, 1 matches.'],
+    ['US Virgin Islands', 'With "us virgin islands" as states instead, 1 matches.'],
+    ['AS', 'With "as" as states instead, 1 matches.'],
+    ['MP', 'With "mp" as states instead, 1 matches.'],
+    ['Florida', 'With "florida" as states instead, 1 matches.'],
+    ['Hawaii', 'With "hawaii" as states instead, 2 match.'],
+    ['Texas', 'With "texas" as states instead, 2 match.'],
+    ['Virginia', 'With "virginia" as states instead, 2 match.'],
+    ['New York', 'With "new york" as states instead, 2 match.'],
+    ['Germany', 'With "germany" as country instead, 2 match.'],
+    ['US', 'With "us" as country instead, 24 match.'],
+    ['USA', 'With "usa" as country instead, 24 match.'],
+    ['United States', 'With "united states" as country instead, 24 match.'],
+    ['DE', 'With "de" as country instead, 2 match; as states, 1.'],
+    ['CA', 'With "ca" as states instead, 2 match; as country, 1.'],
+    ['Georgia', 'With "georgia" as states instead, 1 matches; as country, 1.'],
+  ])('suggests states or country for bare %j', (city, notice) => {
+    expect(explainWith({ city })).toEqual([notice]);
+  });
+
+  it('never suggests country when the tool has no country filter', () => {
+    expect(explainWith({ city: 'Germany' }, { hasCountryFilter: false })).toEqual([
+      'No announcement here lists the city "germany".',
+    ]);
+    expect(explainWith({ city: 'DE' }, { hasCountryFilter: false })).toEqual([
+      'With "de" as states instead, 1 matches.',
+    ]);
+    expect(explainWith({ city: 'Georgia' }, { hasCountryFilter: false })).toEqual([
+      'With "georgia" as states instead, 1 matches.',
+    ]);
+  });
+
+  it('compares against current filter matches and respects isWanted', () => {
+    // Without keywords: Washington city (2) >= Washington state (2) -> no hint.
+    expect(explainWith({ city: 'Washington' })).toEqual([]);
+    // With nurse: Washington city (1) < Washington state (2) -> states hint.
+    expect(explainWith({ city: 'Washington', keywords: 'nurse' })).toEqual([
+      'With "washington" as states instead, 2 match.',
+    ]);
+    // Idaho only has a veterans-only row.
+    const publicOnly = (row: (typeof regionRows)[number]) => !row.openTo.includes('vet');
+    expect(explainWith({ city: 'Idaho' }, { isWanted: publicOnly })).toEqual([
+      'No announcement here lists the city "idaho".',
+    ]);
+    expect(explainWith({ city: 'Idaho' })).toEqual(['With "idaho" as states instead, 1 matches.']);
+  });
+
+  it('handles multi-city lists by comparing each bare region on its own', () => {
+    expect(explainWith({ city: ['Seattle', 'DC'] })).toEqual([
+      'With "dc" as states instead, 3 match.',
+    ]);
+    expect(explainWith({ city: ['Seattle', 'DC', 'Tacomma'] })).toEqual([
+      'No announcement here lists the city "tacomma".',
+      'With "dc" as states instead, 3 match.',
+    ]);
+  });
+
+  it('emits no region hint for city+state, comma forms, remote, or already-set filters', () => {
+    for (const city of ['Washington, DC', 'Washington DC', 'New York, NY', 'Seattle Washington']) {
+      expect(explainWith({ city })).toEqual([]);
+    }
+    expect(explainWith({ city: 'DC', remote: true })).toEqual([]);
+    expect(explainWith({ city: 'Florida', states: ['Florida'] })).toEqual([
+      'No announcement here lists the city "florida".',
+    ]);
+    expect(explainWith({ city: 'Germany', country: 'Germany' })).toEqual([
+      'No announcement here lists the city "germany".',
+    ]);
   });
 });

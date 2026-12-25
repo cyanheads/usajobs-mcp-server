@@ -448,6 +448,196 @@ describe('why nothing matched', () => {
   });
 });
 
+describe('comma-less city with state, territory, or country', () => {
+  const at = (city: string, state: string | null, country = 'United States') => ({
+    ...PUBLIC,
+    positionlocations: [location(city, state, country)],
+  });
+  const records: Records = {
+    a: at('Seattle', 'Washington'),
+    b: at('Portland', 'Oregon'),
+    c: at('San Juan', 'Puerto Rico'),
+    d: at('Washington Navy Yard', 'District of Columbia'),
+    e: at('Vicenza', null, 'Italy'),
+    f: { ...PUBLIC, ...negotiable },
+    g: { ...PUBLIC, positionlocations: [location('Anywhere in the U.S. (remote job)', null)] },
+  };
+
+  it('matches comma-less state, territory, and country forms with no unlisted-city notice', () => {
+    const portland = search(records, { city: 'Portland Oregon' });
+    expect(portland).toMatchObject({ found: 'b', total: 1, couldNotCompare: { location: 2 } });
+    expect(portland.notices.join(' ')).not.toContain('lists the city');
+
+    const pair = search(records, { city: ['Seattle', 'Portland Oregon'] });
+    expect(pair).toMatchObject({ found: 'ba', total: 2 });
+    expect(pair.notices.join(' ')).not.toContain('lists the city');
+
+    const pr = search(records, { city: 'San Juan Puerto Rico' });
+    expect(pr).toMatchObject({ found: 'c', total: 1, couldNotCompare: { location: 2 } });
+    expect(pr.notices.join(' ')).not.toContain('lists the city');
+
+    expect(search(records, { city: 'Washington District of Columbia' }).found).toBe('d');
+
+    const italy = search(records, { city: 'Vicenza Italy' });
+    expect(italy).toMatchObject({ found: 'e', total: 1 });
+    expect(italy).not.toHaveProperty('couldNotCompare');
+    expect(italy.notices).toEqual([]);
+
+    expect(search(records, { city: 'Vicenza Italy', remote: true }).found).toBe('');
+    expect(search(records, { city: 'San Juan Puerto Rico', remote: true }).found).toBe('g');
+  });
+});
+
+describe('bare region given as city', () => {
+  const at = (city: string, state: string | null, country = 'United States', title = 'Clerk') => ({
+    ...PUBLIC,
+    positionTitle: title,
+    positionlocations: [location(city, state, country)],
+  });
+  const records: Records = {
+    a: at('Seattle', 'Washington', 'United States', 'Nurse'),
+    b: at('Tacoma', 'Washington', 'United States', 'Nurse'),
+    c: at('Washington', 'District of Columbia', 'United States', 'Nurse'),
+    d: at('Washington', 'District of Columbia', 'United States', 'Clerk'),
+    e: at('Washington', 'District of Columbia', 'United States', 'Clerk'),
+    f: at('San Juan', 'Puerto Rico'),
+    g: at('Dover', 'Delaware'),
+    h: at('Ramstein', null, 'Germany'),
+    i: at('Landstuhl', null, 'Germany'),
+    j: at('Hawaii National Park', 'Hawaii'),
+    k: at('Hawaii National Park', 'Hawaii'),
+    l: at('Honolulu', 'Hawaii'),
+    m: at('Hilo', 'Hawaii'),
+    n: { ...VETERANS, positionlocations: [location('Miami', 'Florida')] },
+  };
+
+  it('suggests states or country when it finds more, replacing unlisted-city notices', () => {
+    const dc = search(records, { city: 'DC' });
+    expect(dc.notices).toEqual([
+      'Nothing matched. Without city, 13 match.',
+      'With "dc" as states instead, 3 match.',
+    ]);
+
+    const pr = search(records, { city: 'Puerto Rico' });
+    expect(pr.notices).toEqual([
+      'Nothing matched. Without city, 13 match.',
+      'With "puerto rico" as states instead, 1 matches.',
+    ]);
+
+    const de = search(records, { city: 'DE' });
+    expect(de.notices).toEqual([
+      'Nothing matched. Without city, 13 match.',
+      'With "de" as country instead, 2 match; as states, 1.',
+    ]);
+
+    const hawaii = search(records, { city: 'Hawaii' }, { limit: 1 });
+    expect(hawaii.total).toBe(2);
+    expect(hawaii.next).toBeDefined();
+    expect(hawaii.notices).toEqual(['With "hawaii" as states instead, 4 match.']);
+    expect(search(records, { city: 'Hawaii' }, { limit: 1, after: hawaii.next }).notices).toEqual(
+      [],
+    );
+  });
+
+  it('compares against current matches for Washington, multi-city lists, and hiring paths', () => {
+    // Without keywords: Washington city (3) >= Washington state (2) -> no hint.
+    expect(search(records, { city: 'Washington' }).notices).toEqual([]);
+    // With nurse: Washington city (1) < Washington state (2) -> states hint.
+    expect(search(records, { city: 'Washington', keywords: 'nurse' }).notices).toEqual([
+      'With "washington" as states instead, 2 match.',
+    ]);
+
+    // Multi-city list keeps non-region unlisted notice and replaces only the bare region.
+    expect(search(records, { city: ['Seattle', 'DC', 'Tacomma'] }).notices).toEqual([
+      'No announcement here lists the city "tacomma".',
+      'With "dc" as states instead, 3 match.',
+    ]);
+
+    // Florida only has a veteran-only opening, so public search gets no states hint.
+    expect(search(records, { city: 'Florida' }).notices).toEqual([
+      'Nothing matched. Without city, 13 match.',
+      'No announcement here lists the city "florida".',
+    ]);
+    expect(search(records, { city: 'Florida', hiring_paths: ['vet'] }).notices).toEqual([
+      'Nothing matched. Without city, 14 match.',
+      'With "florida" as states instead, 1 matches.',
+    ]);
+
+    // Suppressed when the suggested filter is already set or beside remote: true.
+    expect(search(records, { city: 'DC', states: ['District of Columbia'] }).notices).toEqual([
+      'Nothing matched. Without city, 3 match.',
+      'No announcement here lists the city "dc".',
+    ]);
+    expect(search(records, { city: 'Germany', country: 'Germany' }).notices).toEqual([
+      'Nothing matched. Without city, 2 match.',
+      'No announcement here lists the city "germany".',
+    ]);
+  });
+});
+
+describe('minus-prefixed keywords', () => {
+  const titled = (...titles: string[]): Records =>
+    Object.fromEntries(
+      titles.map((positionTitle, index) => [
+        String.fromCharCode(97 + index),
+        { ...PUBLIC, positionTitle },
+      ]),
+    );
+  const records = titled(
+    'Physician (Psychiatry)',
+    'Physician (Psychiatry)',
+    'Physician (Internal Medicine)',
+    'Supervisory Engineer',
+    'Engineer',
+    'Diagnostic Radiologic Technologist -Computed Tomography',
+  );
+
+  it('keeps matching unchanged and warns on page 1 for -, −, and – prefixes', () => {
+    const expected =
+      'Every keyword has to match; a minus sign doesn\'t leave a word out, so "psychiatry" was required.';
+    for (const keywords of [
+      'physician -psychiatry',
+      'physician \u2212psychiatry',
+      'physician \u2013psychiatry',
+    ]) {
+      const first = search(records, { keywords }, { limit: 1 });
+      expect(first.total).toBe(2);
+      expect(first.notices).toEqual([expected]);
+      expect(search(records, { keywords }, { limit: 1, after: first.next }).notices).toEqual([]);
+    }
+  });
+
+  it('lists distinct normalized terms on empty results and adds the supervisory hint only when unset', () => {
+    const empty = search(records, { keywords: 'physician -psychiatry -pediatrics' });
+    expect(empty.total).toBe(0);
+    expect(empty.notices).toContain(
+      'Every keyword has to match; a minus sign doesn\'t leave a word out, so "psychiatry" and "pediatrics" were required.',
+    );
+
+    const supUnset = search(records, { keywords: 'engineer -supervisory' });
+    expect(supUnset.total).toBe(1);
+    expect(supUnset.notices).toEqual([
+      'Every keyword has to match; a minus sign doesn\'t leave a word out, so "supervisory" was required. To exclude supervisory jobs, set supervisory to false.',
+    ]);
+
+    const supSet = search(records, { keywords: 'engineer -supervisory', supervisory: false });
+    expect(supSet.notices).toContain(
+      'Every keyword has to match; a minus sign doesn\'t leave a word out, so "supervisory" was required.',
+    );
+    expect(supSet.notices.join(' ')).not.toContain('set supervisory to false');
+  });
+
+  it('keeps pasted hyphenated titles matching and ignores non-negation hyphens', () => {
+    expect(
+      search(records, { keywords: 'Diagnostic Radiologic Technologist -Computed Tomography' })
+        .total,
+    ).toBe(1);
+    for (const keywords of ['physician - psychiatry', 'engineer -', 'full-time', 'GS-13']) {
+      expect(search(records, { keywords }).notices.join(' ')).not.toContain('minus sign');
+    }
+  });
+});
+
 describe('a country without openings', () => {
   const at = (...countries: string[]) => ({
     ...PUBLIC,

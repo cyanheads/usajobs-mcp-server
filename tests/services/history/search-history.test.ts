@@ -498,4 +498,73 @@ describe('the notices', () => {
     expect(counts?.could_not_compare).toEqual({ grade: 3 });
     expect(notices.at(-1)).toContain('left out 1 announcement in another pay plan: SK 1.');
   });
+
+  it('matches comma-less city with state and suggests states (never country) for bare regions', () => {
+    const records: Records = {
+      a: { positionlocations: [location('Portland', 'Oregon')] },
+      b: { positionlocations: [location('San Antonio', 'Texas')] },
+      c: { positionlocations: [location('Dover', 'Delaware')] },
+      d: { positionlocations: [location('Ramstein', null, 'Germany')] },
+      e: { positionlocations: [location('San Juan', 'Puerto Rico')] },
+    };
+
+    expect(search(records, { city: 'Portland Oregon' })).toMatchObject({
+      found: 'a',
+      notices: [],
+    });
+    expect(search(records, { city: 'San Antonio Texas' })).toMatchObject({
+      found: 'b',
+      notices: [],
+    });
+
+    expect(search(records, { city: 'Texas' }).notices).toEqual([
+      '5 announcements were read and none passed the filters.',
+      'Without city, 5 match.',
+      'With "texas" as states instead, 1 matches.',
+    ]);
+    expect(search(records, { city: 'PR' }).notices).toEqual([
+      '5 announcements were read and none passed the filters.',
+      'Without city, 5 match.',
+      'With "pr" as states instead, 1 matches.',
+    ]);
+    // History has no country parameter, so DE only suggests states and Germany stays unlisted.
+    expect(search(records, { city: 'DE' }).notices).toEqual([
+      '5 announcements were read and none passed the filters.',
+      'Without city, 5 match.',
+      'With "de" as states instead, 1 matches.',
+    ]);
+    expect(search(records, { city: 'Germany' }).notices).toEqual([
+      '5 announcements were read and none passed the filters.',
+      'Without city, 5 match.',
+      'No announcement here lists the city "germany".',
+    ]);
+  });
+
+  it('warns on minus-prefixed keywords on page 1 without mentioning supervisory, and never on empty windows', () => {
+    const records: Records = {
+      a: { positionTitle: 'Physician (Psychiatry)' },
+      b: { positionTitle: 'Physician (Psychiatry)' },
+      c: { positionTitle: 'Supervisory Engineer' },
+    };
+    const first = search(records, { keywords: 'physician -psychiatry' }, { limit: 1 });
+    expect(first.found).toBe('ab');
+    expect(first.next).toBeDefined();
+    expect(first.notices).toEqual([
+      'Every keyword has to match; a minus sign doesn\'t leave a word out, so "psychiatry" was required.',
+    ]);
+    expect(
+      search(records, { keywords: 'physician -psychiatry' }, { limit: 1, after: first.next })
+        .notices,
+    ).toEqual([]);
+
+    const sup = search(records, { keywords: 'engineer -supervisory' });
+    expect(sup.notices).toEqual([
+      'Every keyword has to match; a minus sign doesn\'t leave a word out, so "supervisory" was required.',
+    ]);
+
+    // Empty window: no filter advice, no minus-sign notice.
+    expect(search({}, { keywords: 'physician -psychiatry' }).notices.join(' ')).not.toContain(
+      'minus sign',
+    );
+  });
 });

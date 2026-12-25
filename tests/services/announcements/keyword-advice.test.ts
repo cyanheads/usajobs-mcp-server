@@ -9,7 +9,11 @@ import { describe, expect, it } from 'vitest';
 import type { Announcement } from '@/services/announcements/announcement.js';
 import { filterRows } from '@/services/announcements/filter-rows.js';
 import type { FilterQuery } from '@/services/announcements/filters.js';
-import { findWaysOut, suggestPlaceFilter } from '@/services/announcements/keyword-advice.js';
+import {
+  explainMinusKeywords,
+  findWaysOut,
+  suggestPlaceFilter,
+} from '@/services/announcements/keyword-advice.js';
 import { gs, lettered, location, NAMES, openTo } from '../../helpers/announcements.js';
 import type { AnnouncementRecord } from '../../helpers/usajobs-records.js';
 
@@ -274,5 +278,108 @@ describe('a search that found something', () => {
     const { filtered } = finish(records, query);
     expect(filtered.passed).not.toEqual([]);
     expect(suggest(query)).toEqual(notices);
+  });
+});
+
+describe('minus-prefixed keywords', () => {
+  it.each<[string, string]>([
+    ['physician -psychiatry', '"psychiatry" was required.'],
+    ['physician \u2212psychiatry', '"psychiatry" was required.'],
+    ['physician \u2013psychiatry', '"psychiatry" was required.'],
+    ['-supervisory', '"supervisory" was required.'],
+    ['physician,-psychiatry', '"psychiatry" was required.'],
+    ['physician;-psychiatry', '"psychiatry" was required.'],
+    ['physician -psychiatry -Psychiatry', '"psychiatry" was required.'],
+    ['physician -psychiatry -pediatrics', '"psychiatry" and "pediatrics" were required.'],
+    [
+      'physician -psychiatry -pediatrics -surgery',
+      '"psychiatry", "pediatrics", and "surgery" were required.',
+    ],
+    // Sanitized via toWords: punctuation and markdown are stripped.
+    ['physician -psychiatry[x](y)', '"psychiatry x y" was required.'],
+    ['physician -full-time', '"full time" was required.'],
+    ['Diagnostic Radiologic Technologist -Computed Tomography', '"computed" was required.'],
+  ])('warns for %j', (keywords, tail) => {
+    expect(explainMinusKeywords({ keywords })).toEqual([
+      `Every keyword has to match; a minus sign doesn't leave a word out, so ${tail}`,
+    ]);
+  });
+
+  it('appends the supervisory hint only when the tool supports supervisory and it is unset', () => {
+    const base =
+      'Every keyword has to match; a minus sign doesn\'t leave a word out, so "supervisory" was required.';
+    expect(
+      explainMinusKeywords({ keywords: 'engineer -supervisory' }, { hasSupervisoryFilter: true }),
+    ).toEqual([`${base} To exclude supervisory jobs, set supervisory to false.`]);
+    expect(
+      explainMinusKeywords(
+        { keywords: 'engineer -supervisory', supervisory: false },
+        { hasSupervisoryFilter: true },
+      ),
+    ).toEqual([base]);
+    expect(
+      explainMinusKeywords(
+        { keywords: 'engineer -supervisory', supervisory: true },
+        { hasSupervisoryFilter: true },
+      ),
+    ).toEqual([base]);
+    expect(
+      explainMinusKeywords({ keywords: 'engineer -supervisory' }, { hasSupervisoryFilter: false }),
+    ).toEqual([base]);
+  });
+
+  it.each<string | undefined>([
+    undefined,
+    'physician',
+    'a-b',
+    'full-time',
+    'GS-13',
+    'physician - psychiatry',
+    'nurse -',
+    '-',
+    '--psychiatry',
+    'physician \u2014psychiatry',
+  ])('adds no notice for %j', (keywords) => {
+    expect(explainMinusKeywords({ keywords }, { hasSupervisoryFilter: true })).toEqual([]);
+  });
+
+  it('scans worst-case inputs in linear thread CPU time', { timeout: 0 }, () => {
+    const cpuUs = (fn: () => void): number => {
+      const start = process.threadCpuUsage();
+      fn();
+      const delta = process.threadCpuUsage(start);
+      return delta.user + delta.system;
+    };
+    const bestOf = (fn: () => void, runs = 5): number => {
+      let best = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < runs; i++) best = Math.min(best, cpuUs(fn));
+      return best;
+    };
+
+    const shapes: readonly [string, (n: number) => string][] = [
+      ['repeated dashes without word', (n) => '-'.repeat(n)],
+      ['nested prefix runs', (n) => '-a '.repeat(Math.max(1, Math.floor(n / 3)))],
+      ['long word run after dash', (n) => `-${'a'.repeat(n)}`],
+      ['one long line ending in newline', (n) => `${'a'.repeat(n)}\ny`],
+      ['breaks throughout', (n) => '  \r\n'.repeat(Math.max(1, Math.floor(n / 4)))],
+    ];
+
+    for (const [label, make] of shapes) {
+      const baseInput = make(5_000);
+      // Warm up JIT before measuring.
+      explainMinusKeywords({ keywords: baseInput }, { hasSupervisoryFilter: true });
+      for (const size of [10_000, 20_000, 40_000, 80_000, 160_000, 320_000]) {
+        const largeInput = make(size);
+        const baseUs = Math.max(
+          100,
+          bestOf(() => explainMinusKeywords({ keywords: baseInput })),
+        );
+        const largeUs = bestOf(() => explainMinusKeywords({ keywords: largeInput }));
+        expect(largeUs, `${label} at ${size} absolute CPU us`).toBeLessThan(2_000_000);
+        if (size === 320_000) {
+          expect(largeUs / baseUs, `${label} 64x scaling ratio`).toBeLessThan(256);
+        }
+      }
+    }
   });
 });

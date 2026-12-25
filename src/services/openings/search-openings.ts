@@ -16,7 +16,11 @@ import {
   placeFilter,
   type Subject,
 } from '../announcements/filters.js';
-import { findWaysOut, suggestPlaceFilter } from '../announcements/keyword-advice.js';
+import {
+  explainMinusKeywords,
+  findWaysOut,
+  suggestPlaceFilter,
+} from '../announcements/keyword-advice.js';
 import { buildPlaceTest } from '../announcements/place-filter.js';
 import { rank } from '../announcements/rank.js';
 import { type RowPosition, type SortOrder, takePage } from '../announcements/row-order.js';
@@ -147,7 +151,12 @@ export function searchOpenings({
     // Those that also lack something else would stay out once the place is settled.
     const missedOnPlace = new Set(filtered.nearMisses.get(placeFilter)?.filter(isWanted));
     notices.push(
-      ...explainUnlistedCities(openings, query),
+      ...(openings.length > 0 ? explainMinusKeywords(query, { hasSupervisoryFilter: true }) : []),
+      ...explainUnlistedCities(openings, query, {
+        filtered,
+        hasCountryFilter: true,
+        isWanted,
+      }),
       ...explainOpenPlaces(
         filtered.unjudged.get('location')?.filter((row) => missedOnPlace.has(row)),
       ),

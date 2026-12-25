@@ -37,9 +37,54 @@ const COUNTRY_ALIASES = new Map([
   ['uae', 'united arab emirates'],
 ]);
 
-/** Names of countries by their two-letter ISO codes, `UK` included. An unknown code names itself. */
-const REGION_NAMES = new Intl.DisplayNames('en', { type: 'region' });
+/** Names of regions by their two-letter ISO codes, `UK` included. Unknown codes return `undefined`. */
+const REGION_NAMES = new Intl.DisplayNames('en', { type: 'region', fallback: 'none' });
 const LETTERS = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
+
+/** CLDR macro/pseudo/unknown codes and US territories (filed as US states by USAJOBS, never countries). */
+const NON_COUNTRY_CODES: ReadonlySet<string> = new Set([
+  'AS',
+  'EU',
+  'EZ',
+  'GU',
+  'MP',
+  'PR',
+  'QO',
+  'UN',
+  'VI',
+  'XA',
+  'XB',
+  'ZZ',
+]);
+
+/**
+ * Single words that modify a place name rather than naming a city on their own. Keeps
+ * `Port Washington`, `Mount Lebanon`, and `West Jordan` from splitting into a modifier word plus
+ * a state or country.
+ */
+const PLACE_PREFIXES: ReadonlySet<string> = new Set([
+  'camp',
+  'cape',
+  'central',
+  'east',
+  'fort',
+  'lake',
+  'little',
+  'lower',
+  'mount',
+  'new',
+  'north',
+  'old',
+  'point',
+  'port',
+  'saint',
+  'sainte',
+  'san',
+  'santa',
+  'south',
+  'upper',
+  'west',
+]);
 
 /** USAJOBS writes "Saint Louis" and "Fort Worth", but "Eglin AFB". */
 const LONG_FORMS = new Map([
@@ -59,9 +104,15 @@ export function countryKey(country: string): string {
   return COUNTRY_ALIASES.get(key) ?? key;
 }
 
-/** The key of every two-letter code. One that stands for no country is a key by itself. */
+/** Every recognized country's normalized key, excluding non-country CLDR codes and US territories. */
 const COUNTRY_KEYS: ReadonlySet<string> = new Set(
-  LETTERS.flatMap((first) => LETTERS.map((second) => countryKey(first + second))),
+  LETTERS.flatMap((first) =>
+    LETTERS.flatMap((second) => {
+      const code = first + second;
+      if (NON_COUNTRY_CODES.has(code) || REGION_NAMES.of(code) === undefined) return [];
+      return [countryKey(code)];
+    }),
+  ),
 );
 
 /**
@@ -151,7 +202,10 @@ export function placeNamer(
       if (!regions) continue;
       const behind = words.slice(end).join(' ');
       const { country, state } = toRegion(behind);
-      if (regions.has(country) || (state !== undefined && regions.has(state))) {
+      if (
+        (country !== undefined && regions.has(country)) ||
+        (state !== undefined && regions.has(state))
+      ) {
         return { city: `${words.slice(0, end).join(' ')}, ${behind}` };
       }
     }
@@ -159,9 +213,17 @@ export function placeNamer(
   };
 }
 
-/** Whether text names what can stand behind a city: a US state or a country. */
+/** Whether text names what can stand behind a city: a US state, territory, or country. */
 export function isRegion(name: string): boolean {
-  return stateNamed(name) !== undefined || COUNTRY_KEYS.has(countryKey(name));
+  return knownRegion(name) !== undefined;
+}
+
+/**
+ * What a bare region name in `city` stands for: a US state/territory, a country, or both
+ * (`Georgia`, `DE`, `CA`). Returns `undefined` for comma forms and `Washington DC` (city + code).
+ */
+export function bareRegion(city: string): Region | undefined {
+  return city.includes(',') ? undefined : knownRegion(city);
 }
 
 function placeKey({ city, country, state }: Place): string {
@@ -196,13 +258,49 @@ function toSpots(places: Iterable<Place>): Spot[] {
 }
 
 /** What stands behind a city: a state, a country, or either (`Georgia`, `CA`). */
-interface Region {
-  readonly country: string;
+export interface Region {
+  readonly country: string | undefined;
   readonly state: string | undefined;
 }
 
 function toRegion(name: string): Region {
-  return { state: stateNamed(name)?.label, country: countryKey(name) };
+  const country = countryKey(name);
+  return { state: stateNamed(name)?.label, country: country === '' ? undefined : country };
+}
+
+/** A known US state/territory or country (never an arbitrary string, and never `Washington DC`). */
+function knownRegion(name: string): Region | undefined {
+  const normalized = toWords(name).join(' ');
+  if (normalized === '' || normalized === 'washington dc') return;
+  const state = stateNamed(normalized)?.label;
+  const key = countryKey(normalized);
+  const country = COUNTRY_KEYS.has(key) ? key : undefined;
+  return state !== undefined || country !== undefined ? { state, country } : undefined;
+}
+
+/**
+ * Splits a comma-less `<city> <state|territory|country|ISO>` string into its city words and
+ * trailing region. Skips bare regions, comma forms, and single generic modifier prefixes.
+ */
+function splitTrailingRegion(
+  city: string,
+): { readonly region: Region; readonly words: readonly string[] } | undefined {
+  if (city.includes(',') || bareRegion(city) !== undefined) return;
+  const words = toWords(city);
+  for (let end = 1; end < words.length; end++) {
+    const region = knownRegion(words.slice(end).join(' '));
+    if (!region) continue;
+    const prefix = toPlaceWords(words.slice(0, end).join(' '));
+    const [only] = prefix;
+    if (
+      prefix.length === 0 ||
+      (prefix.length === 1 && only !== undefined && PLACE_PREFIXES.has(only))
+    ) {
+      return;
+    }
+    return { words: prefix, region };
+  }
+  return;
 }
 
 /** The most that a caller has reason to put behind a city: its state's code, its state, and its country. */
@@ -223,7 +321,8 @@ function cityMatcher(cities: readonly string[]): (spot: Spot) => boolean {
         words.every((word) => spot.words.includes(word)) &&
         regions.every(
           ({ country, state }) =>
-            (state !== undefined && spot.state === state) || spot.country === country,
+            (state !== undefined && spot.state === state) ||
+            (country !== undefined && spot.country === country),
         ),
     );
 }
@@ -231,6 +330,7 @@ function cityMatcher(cities: readonly string[]): (spot: Spot) => boolean {
 /**
  * Every way to read a city. Some names have commas of their own (`Pentagon, Arlington`), so each
  * of the last three commas is tried as the one before the state or country, and so is none.
+ * Comma-less `<city> <state|territory|country|ISO>` forms are split as well.
  */
 function toReadings(city: string): CityReading[] {
   const parts = city.split(',');
@@ -241,22 +341,39 @@ function toReadings(city: string): CityReading[] {
       regions,
     }),
   );
-  const words = toWords(city);
-  const code = words.at(-1);
-  if (parts.length === 1 && words.length > 1 && code?.length === 2) {
-    // "Washington DC", without its comma.
-    const { state } = toRegion(code);
-    const name = words.slice(0, -1).join(' ');
-    if (state) readings.push({ words: toPlaceWords(name), regions: [{ state, country: '' }] });
+  const split = splitTrailingRegion(city);
+  if (split) readings.push({ words: split.words, regions: [split.region] });
+  const [unsplit, ...withRegions] = readings;
+  // When the region repeats words already in the city ("Kansas City, Kansas", "New York, New York",
+  // "New York New York", "Virginia Beach Virginia"), the unsplit reading would match that city in
+  // any state because word matching is set-based.
+  if (
+    unsplit !== undefined &&
+    withRegions.some(
+      ({ regions, words }) =>
+        regions.length > 0 &&
+        words.length > 0 &&
+        regions.every(({ country, state }) => state !== undefined || country !== undefined) &&
+        unsplit.words.every((word) => words.includes(word)),
+    )
+  ) {
+    return withRegions;
   }
   return readings;
 }
 
-/** Whether the city comes with a country other than the US, as in `Tokyo, Japan`. */
+/** Whether the city comes with a country other than the US, as in `Tokyo, Japan` or `Tokyo Japan`. */
 function namesPlaceAbroad(city: string): boolean {
-  if (!city.includes(',')) return false;
-  const { country, state } = toRegion(city.slice(city.lastIndexOf(',') + 1));
-  return state === undefined && country !== US_KEY && COUNTRY_KEYS.has(country);
+  const region = city.includes(',')
+    ? toRegion(city.slice(city.lastIndexOf(',') + 1))
+    : splitTrailingRegion(city)?.region;
+  return (
+    region !== undefined &&
+    region.state === undefined &&
+    region.country !== undefined &&
+    region.country !== US_KEY &&
+    COUNTRY_KEYS.has(region.country)
+  );
 }
 
 function toPlaceWords(name: string): string[] {

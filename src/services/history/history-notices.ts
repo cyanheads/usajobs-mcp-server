@@ -13,7 +13,11 @@ import {
   kindsOf,
 } from '../announcements/filter-rows.js';
 import type { FilterQuery } from '../announcements/filters.js';
-import { findWaysOut, suggestPlaceFilter } from '../announcements/keyword-advice.js';
+import {
+  explainMinusKeywords,
+  findWaysOut,
+  suggestPlaceFilter,
+} from '../announcements/keyword-advice.js';
 import type { CodeNames } from '../reference/code-names.js';
 import type { ScopePair } from '../windows/scope-pairs.js';
 import {
@@ -143,7 +147,10 @@ export function explainMatches(
   } else {
     notices.push(...suggestPlaceFilter({ filtered, names, query, rows }));
   }
-  notices.push(...explainUnlistedCities(rows, query));
+  if (rows.length > 0) {
+    notices.push(...explainMinusKeywords(query, { hasSupervisoryFilter: false }));
+  }
+  notices.push(...explainUnlistedCities(rows, query, { filtered, hasCountryFilter: false }));
   notices.push(...explainDefaultPlan(query, filtered.unjudged.get('grade')));
   if (skipped > 0) notices.push(describeSkipped(skipped, series !== undefined));
   return notices;
