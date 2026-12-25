@@ -118,14 +118,14 @@ describe('both surfaces', () => {
 
   it('carry the same data, with every field of an announcement in use', async () => {
     publish(
-      { ...FULL_TEXT, hiringPathExplanation: '# *Staff* of [it]\r\n\r\n1. <b>Only</b> &lt;' },
+      { ...FULL_TEXT, hiringPathExplanation: '# *Staff* of [it]\r\n\r\n1. <b>Only</b> &lt;b&gt;' },
       {
         positionTitle: 'Tide *Clerk* [senior] | <b>A&B</b> `x` _y_',
         salaryType: 'Per Hour',
         minimumSalary: 41,
         maximumSalary: 52,
         supervisoryStatus: 'Y',
-        travelRequirement: '25% or *less* | <i>',
+        travelRequirement: '25% or *less* | &lt;i&gt;',
         positionExpireDate: '2027-01-09',
         ...openTo('The public', 'Moon | walkers'),
         positionlocations: ['Newport', 'Astoria', 'Bandon', 'Yachats', 'Coos Bay', 'Seaside'].map(
@@ -142,7 +142,7 @@ describe('both surfaces', () => {
       found: true,
       announcement: {
         control_number: ID,
-        title: 'Tide *Clerk* [senior] | <b>A&B</b> `x` _y_',
+        title: 'Tide *Clerk* [senior] | A&B `x` _y_',
         open_now: true,
         series: [
           { code: '0303', name: 'Miscellaneous Clerk And Assistant' },
@@ -169,7 +169,7 @@ describe('both surfaces', () => {
           },
           { code: 'Moon | walkers', label: 'Moon | walkers' },
         ],
-        agency_clarification: '# *Staff* of [it]\n\n1. <b>Only</b> &lt;\n\nNo sailors.',
+        agency_clarification: '# *Staff* of [it]\n\n1. Only <b>\n\nNo sailors.',
       },
       text: {
         summary: 'Keep the tables.',
@@ -313,6 +313,42 @@ describe('both surfaces', () => {
     expect(printed).toContain('**Postings:** 2');
     expect(printed).toMatch(/### \[Tide \[A\] \*clerk\*\]\(<https:.*\/900000001>\)\n- Control/);
   });
+  it('decode entities and clean recognized HTML identically on both surfaces across live-captured shapes', async () => {
+    publish(
+      {
+        hiringPathExplanation:
+          'Internal agency employees.\n<p>\n38 U.S.C. &#167; 7412:\n&#8226;\tGSA staff&#160;only',
+        requirementsConditionsOfEmployment:
+          'This is not a <a href="https://www.usajobs.gov/Help/faq/job-announcement/bargaining-units/">bargaining unit position</a>. | Complete an OGE 450, <i>Confidential Financial Disclosure Report</i>. | Outlined in the &#8220;Qualifications&#8221; section.',
+      },
+      {
+        hiringSubelementName: 'US Attorney&#39;s Office, Northern District of Florida',
+      },
+    );
+    const result = await call({ id: ID, sections: ['requirements'] });
+    const data = dataOf<Data>(result);
+    expect(data.announcement?.organization).toBe(
+      "US Attorney's Office, Northern District of Florida",
+    );
+    expect(data.eligibility?.agency_clarification).toBe(
+      'Internal agency employees.\n\n38 U.S.C. § 7412:\n• GSA staff only',
+    );
+    expect(data.text?.requirements).toBe(
+      [
+        '- This is not a [bargaining unit position](https://www.usajobs.gov/Help/faq/job-announcement/bargaining-units/).',
+        '- Complete an OGE 450, Confidential Financial Disclosure Report.',
+        '- Outlined in the “Qualifications” section.',
+      ].join('\n'),
+    );
+    const markdown = markdownOf(result);
+    expect(markdown).not.toContain('&#');
+    expect(markdown).not.toContain('<p>');
+    expect(markdown).toContain("US Attorney's Office, Northern District of Florida");
+    expect(quotedUnder(result, '#### Requirements')).toBe(data.text?.requirements);
+    expect(
+      quotedUnder(result, "**The agency's clarification:**").replace(/\\([!-/:-@[-`{-~\n])/g, '$1'),
+    ).toBe(data.eligibility?.agency_clarification);
+  });
 });
 
 describe('an id', () => {
@@ -378,6 +414,60 @@ describe('an id', () => {
     expect(notice).toBe('Matched as an announcement number.');
   });
 
+  it.each([
+    ['#900000001', { AnnouncementNumbers: '#900000001' }, { USAJOBSControlNumbers: ID }],
+    ['900 000 001', { AnnouncementNumbers: '900 000 001' }, { USAJOBSControlNumbers: ID }],
+    ['900000001.', { AnnouncementNumbers: '900000001.' }, { USAJOBSControlNumbers: ID }],
+    ['(900000001)', { AnnouncementNumbers: '(900000001)' }, { USAJOBSControlNumbers: ID }],
+  ])(
+    'pasted as %j falls back to control number without claiming an announcement-number match',
+    async (id, firstQuery, fallbackQuery) => {
+      publish(FULL_TEXT);
+      archive.latency = () => 2 * SECOND;
+      texts.latency = 3 * SECOND;
+      const { announcement: row, notice, text } = await get({ id });
+      expect(row?.control_number).toBe(ID);
+      expect(text?.summary).toBe('Keep the tables.');
+      expect(notice).toBe(CONVERTED);
+      expect(archive.requests.map(({ query }) => query)).toEqual([firstQuery, fallbackQuery]);
+      expect(texts.requests.map(({ query }) => query)).toEqual([firstQuery, fallbackQuery]);
+      expect(texts.cancelled.map(({ query }) => query)).toEqual([firstQuery]);
+    },
+  );
+
+  it('with a trailing period tries verbatim then falls back without the period and without the announcement-number notice', async () => {
+    publish(FULL_TEXT, { announcementNumber: '26-5NFSY458049' });
+    archive.latency = () => 2 * SECOND;
+    texts.latency = 3 * SECOND;
+    const { announcement: row, notice, text } = await get({ id: '26\u20115NFSY458049.' });
+    expect(row?.control_number).toBe(ID);
+    expect(text?.summary).toBe('Keep the tables.');
+    expect(notice).toBe(CONVERTED);
+    expect(archive.requests.map(({ query }) => query)).toEqual([
+      { AnnouncementNumbers: '26-5NFSY458049.' },
+      { AnnouncementNumbers: '26-5NFSY458049' },
+    ]);
+    expect(texts.cancelled.map(({ query }) => query)).toEqual([
+      { AnnouncementNumbers: '26-5NFSY458049.' },
+    ]);
+  });
+
+  it.each([
+    ['26\u20115NFSY458049', '26-5NFSY458049'],
+    ['26\u20135NFSY458049,', '26-5NFSY458049'],
+    ['26-5NFSY458049;', '26-5NFSY458049'],
+    ['26-5NFSY458049:', '26-5NFSY458049'],
+    ['9X-211905-10183875\u00a0\u00a0MPH', '9X-211905-10183875  MPH'],
+    ['NEA-CC-17-10006219 (DE)', 'NEA-CC-17-10006219 (DE)'],
+  ])('normalizes %j in a single upstream step (%s)', async (id, sent) => {
+    publish(FULL_TEXT, { announcementNumber: sent });
+    const { announcement: row, notice } = await get({ id });
+    expect(row?.control_number).toBe(ID);
+    expect(notice).toBe(CONVERTED);
+    expect(archive.requests.map(({ query }) => query)).toEqual([{ AnnouncementNumbers: sent }]);
+    expect(texts.requests.map(({ query }) => query)).toEqual([{ AnnouncementNumbers: sent }]);
+  });
+
   it('of nine digits is a control number first', async () => {
     archive.records = [
       sparseAnnouncement({ announcementNumber: 'QX-1' }),
@@ -412,6 +502,8 @@ describe('an id', () => {
     ['https://usajobs.gov@evil.example/job/900000001', 'does not lead to www.usajobs.gov'],
     ['https://www.usajobs.gov/search', 'no nine-digit job number'],
     ['900000001, 900000002', 'USAJOBS cannot look this up'],
+    [',', 'USAJOBS cannot look this up'],
+    [';:', 'USAJOBS cannot look this up'],
     ['QX\ud800', 'USAJOBS cannot look this up'],
   ])('that cannot be one is refused before anything is asked: %j', async (id, problem) => {
     expect(await failed({ id })).toMatchObject({

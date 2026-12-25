@@ -12,6 +12,7 @@ import { z } from '@cyanheads/mcp-ts-core';
 import type { CodeNames } from '../reference/code-names.js';
 import { toHiringPathCodes } from '../reference/hiring-paths.js';
 import type { RawAnnouncement } from '../usajobs/raw-schemas.js';
+import { cleanPlainHtml } from './announcement-text.js';
 import { toOneLine } from './blank-text.js';
 import { repairMisread } from './misread-text.js';
 import { toWords } from './word-match.js';
@@ -192,9 +193,9 @@ export function topAnnualPay({ salaryMax, salaryPeriod }: StoredAnnouncement): n
   return salaryMax === undefined ? undefined : toAnnualPay(salaryMax, salaryPeriod);
 }
 
-/** One line of text, without blanks at its ends or anything in it that can't be seen. */
+/** One line of text, with recognized HTML and strict entities cleaned and unseen characters removed. */
 function tidy(value: string): string {
-  return toOneLine(repairMisread(value));
+  return toOneLine(cleanPlainHtml(repairMisread(value)));
 }
 
 /** Tidied text, or `undefined` when USAJOBS published none. */

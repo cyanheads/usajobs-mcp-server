@@ -146,6 +146,22 @@ describe('text', () => {
     ['has a stretch set right to left', 'Tide \u202eClerk\u202c', 'Tide  Clerk'],
     ['has one set apart', '\u2067Tide\u2069Clerk', 'Tide Clerk'],
     ['has one with its bytes misread', 'Tide\u00e2\u0080\u00aeClerk', 'Tide Clerk'],
+    [
+      'has HTML entities',
+      'US Attorney&#39;s Office &amp; Division &#167; 2',
+      "US Attorney's Office & Division § 2",
+    ],
+    [
+      'has entity-encoded breaks and direction',
+      'Tide&#10;Clerk&#8232;Desk&#8238;Unit&#160;',
+      'Tide Clerk Desk Unit',
+    ],
+    ['has recognized HTML tags', '<b>Tide</b> <i>Clerk</i><p>Desk</p>', 'Tide Clerk Desk'],
+    [
+      'has non-HTML angle brackets and bare ampersand',
+      'AT&T <GS-12> <name@agency.gov> x < y &copy no semi',
+      'AT&T <GS-12> <name@agency.gov> x < y &copy no semi',
+    ],
   ])('that %s is one tidy line', (_, published, tidy) => {
     const record = toAnnouncement({
       positionTitle: published,
@@ -479,5 +495,17 @@ describe('the search text', () => {
     expect(searchText).toBe(
       'harbor masters clerk us resume and tide bureau department of invented affairs desk',
     );
+  });
+
+  it('indexes decoded organization entities without entity digits (484252800 shape)', () => {
+    const record = toAnnouncement({
+      positionTitle: 'IT Specialist Automated Litigation Support',
+      hiringDepartmentName: 'Department of Justice',
+      hiringAgencyName: 'Executive Office for U.S. Attorneys',
+      hiringSubelementName: 'US Attorney&#39;s Office, Northern District of Florida',
+    });
+    expect(record.organization).toBe("US Attorney's Office, Northern District of Florida");
+    expect(record.searchText).toContain('attorneys');
+    expect(record.searchText).not.toContain('39');
   });
 });

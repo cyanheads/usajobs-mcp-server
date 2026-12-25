@@ -222,7 +222,8 @@ export const getAnnouncementTool = tool('usajobs_get_announcement', {
     }
 
     const notices: string[] = [];
-    if (lookup.selector !== parsed.selectors[0]) {
+    const [primary] = parsed.selectors;
+    if (primary && 'controlNumber' in primary && 'announcementNumber' in lookup.selector) {
       notices.push('Matched as an announcement number.');
     }
     if (lookup.found === 'several') {

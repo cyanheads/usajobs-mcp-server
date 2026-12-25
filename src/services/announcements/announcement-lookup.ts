@@ -48,16 +48,22 @@ const LINK = /^(?:[a-z][a-z\d+.-]*:\/\/|www\.|usajobs\.gov(?=[/:?#]|$))/i;
 const SITE_HOSTS: ReadonlySet<string> = new Set(['usajobs.gov', 'www.usajobs.gov']);
 const JOB_PATH = /\/(?:job|getjob\/viewdetails)\/(\d{9})(?!\d)/i;
 const CONTROL_NUMBER = /^\d{9}$/;
+/** Typographic dashes pasted from web pages, PDFs, or emails, normalized to ASCII hyphen-minus. */
+const UNICODE_DASH = /[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g;
+/** Unicode space separators normalized one-for-one to ASCII space, preserving runs of spaces. */
+const UNICODE_SPACE = /\p{Zs}/gu;
+/** Sentence punctuation pasted at the end of an ID; USAJOBS refuses `;`/`:` with 400 and ignores `,`. */
+const TRAILING_SENTENCE_PUNCTUATION = /[,;:]+$/;
 /** USAJOBS answers 400 to a number with any other character in it. */
 const ANNOUNCEMENT_NUMBER = /^[\p{L}\p{N} _+()/.#&-]+$/u;
 
 /** Reads what a caller gave as an ID. Nine digits can be either kind of number. */
 export function parseAnnouncementId(input: string): ParsedId {
-  const id = input.trim();
-  if (id === '') return { ok: false, problem: 'The id is blank.' };
+  const trimmed = input.trim();
+  if (trimmed === '') return { ok: false, problem: 'The id is blank.' };
 
-  if (LINK.test(id)) {
-    const url = URL.parse(SCHEME.test(id) ? id : `https://${id}`);
+  if (LINK.test(trimmed)) {
+    const url = URL.parse(SCHEME.test(trimmed) ? trimmed : `https://${trimmed}`);
     if (!url || !SITE_HOSTS.has(url.hostname)) {
       return { ok: false, problem: 'This link does not lead to www.usajobs.gov.' };
     }
@@ -67,6 +73,12 @@ export function parseAnnouncementId(input: string): ParsedId {
       : { ok: true, selectors: [{ controlNumber }] };
   }
 
+  const id = trimmed
+    .replace(UNICODE_DASH, '-')
+    .replace(UNICODE_SPACE, ' ')
+    .replace(TRAILING_SENTENCE_PUNCTUATION, '')
+    .trim();
+
   if (!ANNOUNCEMENT_NUMBER.test(id)) {
     return {
       ok: false,
@@ -75,12 +87,42 @@ export function parseAnnouncementId(input: string): ParsedId {
     };
   }
   const announcementNumber = { announcementNumber: id };
-  return {
-    ok: true,
-    selectors: CONTROL_NUMBER.test(id)
-      ? [{ controlNumber: id }, announcementNumber]
-      : [announcementNumber],
-  };
+  if (CONTROL_NUMBER.test(id)) {
+    return { ok: true, selectors: [{ controlNumber: id }, announcementNumber] };
+  }
+
+  const fallbackControl = extractControlNumber(id);
+  if (fallbackControl !== undefined) {
+    return { ok: true, selectors: [announcementNumber, { controlNumber: fallbackControl }] };
+  }
+
+  if (id.endsWith('.')) {
+    const withoutDot = id.replace(/\.+$/, '').trim();
+    if (withoutDot !== '') {
+      return { ok: true, selectors: [announcementNumber, { announcementNumber: withoutDot }] };
+    }
+  }
+
+  return { ok: true, selectors: [announcementNumber] };
+}
+
+/**
+ * Extracts a nine-digit control number pasted with spaces, a leading `#`, or surrounding/closing
+ * parentheses and periods. Never strips hyphens so hyphenated numeric announcement numbers cannot
+ * collide with unrelated control numbers.
+ */
+function extractControlNumber(id: string): string | undefined {
+  let rest = id.replace(/\.+$/, '').trim();
+  if (rest.startsWith('(') && rest.endsWith(')')) {
+    rest = rest.slice(1, -1).trim();
+  } else if (rest.endsWith(')')) {
+    rest = rest.slice(0, -1).trim();
+  }
+  rest = rest.replace(/\.+$/, '').trim();
+  if (rest.startsWith('#')) rest = rest.slice(1).trim();
+  if (!/^[\d ]+$/.test(rest)) return undefined;
+  const digits = rest.replaceAll(' ', '');
+  return CONTROL_NUMBER.test(digits) ? digits : undefined;
 }
 
 /**

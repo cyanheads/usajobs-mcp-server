@@ -22,7 +22,7 @@ const FILE_NAME = 'openings.json.gz';
 const DIRECTORY_NAME = 'usajobs-mcp-server';
 
 /** Raise it with any change to `Announcement` or to how USAJOBS records are normalized. */
-const FORMAT_VERSION = 2;
+const FORMAT_VERSION = 3;
 
 /** Ten times a real copy. Anything larger isn't one, and unpacking it could take all memory. */
 const MAX_BYTES = 128 * 1024 * 1024;

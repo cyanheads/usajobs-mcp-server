@@ -241,6 +241,17 @@ describe('without the text', () => {
       'Matched as an announcement number. The text could not be read; call again for it.',
     );
   });
+
+  it('after a control-number or trailing-dot fallback, the notice omits the announcement-number line', async () => {
+    publish('QX-1');
+    texts.instead = () => apologyPage(503);
+    expect(expectRecordAlone(await call(`#${ID}`))).toBe(
+      'The text could not be read; call again for it.',
+    );
+    expect(expectRecordAlone(await call('QX-1.'))).toBe(
+      'The text could not be read; call again for it.',
+    );
+  });
 });
 
 describe('without the record', () => {

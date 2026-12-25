@@ -64,6 +64,10 @@ describe('parseAnnouncementId', () => {
     '90000001',
     '9000000011',
     '900000001-A',
+    '26-1234567',
+    '897-774-900',
+    'NEA-CC-17-10006219 (DE)',
+    '9X-211905-10183875  MPH',
     '９００００００１',
     'Marée 27',
     '潮-27',
@@ -71,6 +75,82 @@ describe('parseAnnouncementId', () => {
     expect(parseAnnouncementId(` ${id} `)).toEqual({
       ok: true,
       selectors: [{ announcementNumber: id }],
+    });
+  });
+
+  it.each([
+    ['hyphen (U+2010)', '26\u20105NFSY458049', '26-5NFSY458049'],
+    ['non-breaking hyphen (U+2011)', '26\u20115NFSY458049', '26-5NFSY458049'],
+    ['figure dash (U+2012)', '26\u20125NFSY458049', '26-5NFSY458049'],
+    ['en dash (U+2013)', '26\u20135NFSY458049', '26-5NFSY458049'],
+    ['em dash (U+2014)', '26\u20145NFSY458049', '26-5NFSY458049'],
+    ['horizontal bar (U+2015)', '26\u20155NFSY458049', '26-5NFSY458049'],
+    ['minus sign (U+2212)', '26\u22125NFSY458049', '26-5NFSY458049'],
+    ['small em dash (U+FE58)', '26\ufe585NFSY458049', '26-5NFSY458049'],
+    ['small hyphen-minus (U+FE63)', '26\ufe635NFSY458049', '26-5NFSY458049'],
+    ['fullwidth hyphen-minus (U+FF0D)', '26\uff0d5NFSY458049', '26-5NFSY458049'],
+    ['non-breaking space', 'QX\u00a027', 'QX 27'],
+    ['thin space', '26\u20095NFSY458049', '26 5NFSY458049'],
+    [
+      'preserved double non-breaking spaces',
+      '9X-211905-10183875\u00a0\u00a0MPH',
+      '9X-211905-10183875  MPH',
+    ],
+    ['trailing comma', '26-5NFSY458049,', '26-5NFSY458049'],
+    ['trailing semicolon', '26-5NFSY458049;', '26-5NFSY458049'],
+    ['trailing colon', '26-5NFSY458049:', '26-5NFSY458049'],
+    ['dash plus trailing semicolon', '26\u20115NFSY458049;', '26-5NFSY458049'],
+  ])('normalizes %s in an announcement number before sending: %j', (_what, input, expected) => {
+    expect(parseAnnouncementId(input)).toEqual({
+      ok: true,
+      selectors: [{ announcementNumber: expected }],
+    });
+  });
+
+  it.each(['897774900,', '897774900;', '897774900:', '897774900,:'])(
+    'strips trailing sentence punctuation before control-number detection: %j',
+    (input) => {
+      expect(parseAnnouncementId(input)).toEqual({
+        ok: true,
+        selectors: [{ controlNumber: '897774900' }, { announcementNumber: '897774900' }],
+      });
+    },
+  );
+
+  it.each<[string, string, string]>([
+    ['897774900.', '897774900.', '897774900'],
+    ['897774900.,', '897774900.', '897774900'],
+    ['#897774900', '#897774900', '897774900'],
+    ['# 897 774 900', '# 897 774 900', '897774900'],
+    ['897 774 900', '897 774 900', '897774900'],
+    ['897\u00a0774\u2009900', '897 774 900', '897774900'],
+    ['(897774900)', '(897774900)', '897774900'],
+    ['(897 774 900).', '(897 774 900).', '897774900'],
+    ['897774900)', '897774900)', '897774900'],
+    ['(#897774900.)', '(#897774900.)', '897774900'],
+  ])('tries %j verbatim then falls back to control number %s', (input, verbatim, controlNumber) => {
+    expect(parseAnnouncementId(input)).toEqual({
+      ok: true,
+      selectors: [{ announcementNumber: verbatim }, { controlNumber }],
+    });
+  });
+
+  it.each<[string, string, string]>([
+    ['26-5NFSY458049.', '26-5NFSY458049.', '26-5NFSY458049'],
+    ['26\u20115NFSY458049.,', '26-5NFSY458049.', '26-5NFSY458049'],
+    ['NEA-CC-17-10006219 (DE).', 'NEA-CC-17-10006219 (DE).', 'NEA-CC-17-10006219 (DE)'],
+    ['26-5NFSY458049..', '26-5NFSY458049..', '26-5NFSY458049'],
+  ])('tries %j verbatim then falls back without trailing dot', (input, verbatim, stripped) => {
+    expect(parseAnnouncementId(input)).toEqual({
+      ok: true,
+      selectors: [{ announcementNumber: verbatim }, { announcementNumber: stripped }],
+    });
+  });
+
+  it('never emits an empty fallback selector for dot-only input', () => {
+    expect(parseAnnouncementId('.')).toEqual({
+      ok: true,
+      selectors: [{ announcementNumber: '.' }],
     });
   });
 
@@ -109,6 +189,9 @@ describe('parseAnnouncementId', () => {
     `${NUMBER}, 900000002`,
     `${NUMBER};900000002`,
     'QX:27',
+    ',',
+    ';:',
+    ', ; :',
     'QX"27"',
     "QX'27",
     'QX=27',
@@ -121,7 +204,6 @@ describe('parseAnnouncementId', () => {
     'QX|27',
     'QX\n27',
     'QX\t27',
-    'QX\u00a027',
     'QX\u202827',
     'QX\u000027',
     '\ud800',
@@ -141,7 +223,7 @@ describe('parseAnnouncementId', () => {
   });
 
   it('gives numbers that can be sent, whatever it is given', () => {
-    const signs = [...'09aZ_+-()/.#&@:%?\\,;\n '];
+    const signs = [...'09aZ_+-()/.#&@:%?\\,;\n \u2011\u2013\u00a0\u2009'];
     const parts = [NUMBER, 'https://', 'www.', 'usajobs.gov', '/job/', 'evil.example', '\ud800'];
     fc.assert(
       fc.property(
@@ -152,13 +234,17 @@ describe('parseAnnouncementId', () => {
           const parsed = parseAnnouncementId(pieces.join(''));
           if (!parsed.ok) return;
           expect(parsed.selectors.length).toBeGreaterThan(0);
+          expect(parsed.selectors.length).toBeLessThanOrEqual(2);
           for (const selector of parsed.selectors) {
             if ('controlNumber' in selector) {
               expect(selector.controlNumber).toMatch(/^\d{9}$/);
             } else {
               const { announcementNumber } = selector;
+              expect(announcementNumber.length).toBeGreaterThan(0);
               // A lone surrogate would make this throw.
-              expect(encodeURIComponent(announcementNumber)).not.toMatch(/%(?:0[\dA-F]|2C|3A|40)/);
+              expect(encodeURIComponent(announcementNumber)).not.toMatch(
+                /%(?:0[\dA-F]|2C|3A|3B|40)/,
+              );
               expect(announcementNumber).toBe(announcementNumber.trim());
             }
           }
