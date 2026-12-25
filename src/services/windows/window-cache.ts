@@ -4,7 +4,9 @@
  * @module services/windows/window-cache
  */
 
+import { Deadline } from '../usajobs/deadline.js';
 import { todayEastern } from '../usajobs/eastern-date.js';
+import { outOfTime } from '../usajobs/upstream-errors.js';
 import type {
   AnnouncementQuery,
   RequestOptions,
@@ -50,30 +52,49 @@ interface Split extends WindowContents {
   readonly parts: readonly WindowQuery[];
 }
 
+/** How one page turn ended. Returned as a value so leaving waiters never leave an unhandled rejection. */
+type TurnOutcome = { readonly ok: true } | { readonly ok: false; readonly error: unknown };
+
+/** One page read under way on a window, shared by every call waiting for it. */
+interface PageTurn {
+  /** Aborted when the last waiter leaves, ending the request instead of leaking it. */
+  readonly cancel: AbortController;
+  /** Ends with the page being read now, whether it arrives or fails. Never rejects. */
+  readonly done: Promise<TurnOutcome>;
+  /** Calls currently waiting on this page. */
+  waiters: number;
+}
+
 /** One window and what is held of it. */
 export class Window {
   /** Pages that have arrived. Unlike the reader's count it never goes back. */
   arrivals = 0;
   readonly query: WindowQuery;
-  /** Ends with the page being read now, whether it arrives or fails. Never rejects. */
-  turn: Promise<void> | undefined;
   /** Calls using the window. The cache keeps it while there are any. */
   users = 0;
   readonly #client: UsajobsClient;
+  readonly #closing: AbortSignal;
   #contents: WindowReader | Split;
   #lastPageAt = 0;
   /** The size as pages told it that are no longer here. */
   #sizeBefore: WindowSize | undefined;
+  #turn: PageTurn | undefined;
   /**
    * Whether its last day was over when it was read. Judged then and not later, because a window
    * read shortly before midnight can lack what was posted after.
    */
   #wasPast = false;
 
-  constructor(client: UsajobsClient, query: WindowQuery) {
+  constructor(client: UsajobsClient, query: WindowQuery, closing: AbortSignal) {
     this.query = query;
     this.#client = client;
+    this.#closing = closing;
     this.#contents = new WindowReader(client, query);
+  }
+
+  /** Whether a page read is currently under way on this window. */
+  get isReading(): boolean {
+    return this.#turn !== undefined;
   }
 
   get contents(): WindowContents {
@@ -101,7 +122,7 @@ export class Window {
 
   /** Whether it is time to count and read it again. Not while a call is still reading the rest of it. */
   get expired(): boolean {
-    if (!this.#contents.complete && this.users > 0) return false;
+    if ((!this.#contents.complete && this.users > 0) || this.#turn) return false;
     const isBrief = this.query.closesFrom !== undefined;
     const keepMs = isBrief ? KEEP_BRIEFLY_MS : this.#wasPast ? KEEP_PAST_MS : KEEP_CURRENT_MS;
     return this.#isIdleFor(keepMs);
@@ -116,28 +137,88 @@ export class Window {
    * stays, because a count is good for as long as the announcements of a finished window are.
    */
   dropStalePages(): void {
-    if (this.#contents.complete || this.users > 0 || !this.#isIdleFor(KEEP_BRIEFLY_MS)) return;
+    if (
+      this.#contents.complete ||
+      this.users > 0 ||
+      this.#turn ||
+      !this.#isIdleFor(KEEP_BRIEFLY_MS)
+    )
+      return;
     this.#sizeBefore = this.size;
     this.#contents = new WindowReader(this.#client, this.query);
   }
 
-  /** Reads the next page. Only when no other call has the turn. */
+  /**
+   * Reads the next page, or waits while another call's read finishes.
+   *
+   * Each turn runs under a page-owned deadline (`CALL_BUDGET_MS`) and abort controller, so the
+   * caller that started it can time out or cancel without aborting the page while others wait.
+   * When the last waiter leaves, or the store is disposed, the fetch aborts at once. Only the
+   * caller that started a failed turn receives its upstream error; other waiters wake up to try
+   * for themselves.
+   */
   async readPage(options: RequestOptions): Promise<void> {
-    const reader = this.#contents;
-    if (!(reader instanceof WindowReader)) return;
-    const { promise, resolve } = Promise.withResolvers<void>();
-    this.turn = promise;
+    const { deadline } = options;
+    if (this.#closing.aborted) throw this.#closing.reason;
+    if (deadline.signal.aborted) {
+      throw deadline.expired ? outOfTime(deadline.signal.reason) : deadline.signal.reason;
+    }
+
+    let turn = this.#turn;
+    const isInitiator = turn === undefined;
+    if (!turn) {
+      const reader = this.#contents;
+      if (!(reader instanceof WindowReader) || reader.complete) return;
+      turn = this.#startTurn(reader, options);
+    }
+
+    turn.waiters += 1;
+    let outcome: TurnOutcome;
+    try {
+      outcome = await deadline.waitFor(turn.done);
+    } catch (error) {
+      throw deadline.expired ? outOfTime(error) : error;
+    } finally {
+      turn.waiters -= 1;
+      if (turn.waiters === 0 && this.#turn === turn) {
+        turn.cancel.abort(new DOMException('No caller is waiting for this page.', 'AbortError'));
+      }
+    }
+
+    if (this.#closing.aborted) throw this.#closing.reason;
+    if (isInitiator && !outcome.ok) throw outcome.error;
+  }
+
+  #startTurn(reader: WindowReader, options: RequestOptions): PageTurn {
+    const cancel = new AbortController();
+    const turn: PageTurn = {
+      cancel,
+      done: this.#runTurn(reader, options, cancel.signal),
+      waiters: 0,
+    };
+    this.#turn = turn;
+    return turn;
+  }
+
+  async #runTurn(
+    reader: WindowReader,
+    options: RequestOptions,
+    cancel: AbortSignal,
+  ): Promise<TurnOutcome> {
     const isFirst = reader.pages === 0;
     const isPast = this.query.openedTo < todayEastern();
+    using pageDeadline = new Deadline(AbortSignal.any([cancel, this.#closing]));
     try {
-      await reader.readPage(options);
+      await reader.readPage({ context: options.context, deadline: pageDeadline }, options.deadline);
       // Only now, because the size from before stays if the page fails, and with it its age.
       if (isFirst) this.#wasPast = isPast;
       this.arrivals += 1;
       this.#lastPageAt = Date.now();
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error };
     } finally {
-      this.turn = undefined;
-      resolve();
+      this.#turn = undefined;
     }
   }
 
@@ -149,7 +230,7 @@ export class Window {
     const { size } = this;
     const { complete, pages } = this.#contents;
     const { openedFrom, openedTo } = this.query;
-    if (complete || pages > 1 || this.turn || size === undefined) return;
+    if (complete || pages > 1 || this.#turn || size === undefined) return;
     if (size.total <= SPLIT_ABOVE_ROWS || openedFrom === undefined || openedFrom === openedTo)
       return;
     this.#contents = {
@@ -167,6 +248,7 @@ export class Window {
 /** The windows of every call, by query. */
 export class WindowCache {
   readonly #client: UsajobsClient;
+  readonly #closing = new AbortController();
   /** In order of use, the one unused longest first. */
   readonly #windows = new Map<string, Window>();
 
@@ -179,7 +261,8 @@ export class WindowCache {
     const key = windowKey(query);
     const kept = this.#windows.get(key);
     kept?.dropStalePages();
-    const window = kept && !kept.expired ? kept : new Window(this.#client, query);
+    const window =
+      kept && !kept.expired ? kept : new Window(this.#client, query, this.#closing.signal);
     this.#windows.delete(key);
     this.#windows.set(key, window);
     window.users += 1;
@@ -191,11 +274,17 @@ export class WindowCache {
     this.trim();
   }
 
+  /** Stops every page read under way and forgets every window. */
+  dispose(): void {
+    this.#closing.abort(new DOMException('The window store was disposed.', 'AbortError'));
+    this.#windows.clear();
+  }
+
   /** Drops what has expired, then the windows unused longest until the rest fit. None in use. */
   trim(): void {
     let rows = 0;
     for (const [key, window] of this.#windows) {
-      if (window.users === 0 && window.expired) {
+      if (window.users === 0 && !window.isReading && window.expired) {
         this.#windows.delete(key);
         continue;
       }
@@ -204,7 +293,7 @@ export class WindowCache {
     }
     for (const [key, window] of this.#windows) {
       if (rows <= MAX_ROWS) return;
-      if (window.users > 0) continue;
+      if (window.users > 0 || window.isReading) continue;
       this.#windows.delete(key);
       rows -= weigh(window);
     }

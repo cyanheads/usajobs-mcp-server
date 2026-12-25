@@ -628,8 +628,8 @@ describe('a call that names neither series nor agencies', () => {
       ['2025-01-01', '2025-12-31', 6000],
       ['2026-01-01', '2026-12-22', 7000],
     ]);
-    // Only what the cancelled call was reading for both of them is asked for again.
-    expect(newPages()).toEqual([YEARS[2]]);
+    // The shared year keeps running for the late caller instead of being re-fetched.
+    expect(newPages()).toEqual([]);
     expect(early.result?.status).toBe('fulfilled');
   });
 });

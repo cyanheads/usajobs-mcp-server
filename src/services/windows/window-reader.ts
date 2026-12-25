@@ -100,9 +100,13 @@ export class WindowReader {
    *
    * The exception is a continuation USAJOBS refuses, which it would refuse again. The query then
    * starts over, and the pages so far are replaced when its first page arrives. That happens once
-   * within a call. A second refusal fails the call, and the next one starts over.
+   * within a call (`restartScope`, defaulting to `options.deadline`). A second refusal fails the
+   * call, and the next one starts over.
    */
-  async readPage(options: RequestOptions): Promise<void> {
+  async readPage(
+    options: RequestOptions,
+    restartScope: Deadline = options.deadline,
+  ): Promise<void> {
     const request = this.#next;
     if (request === undefined) return;
 
@@ -113,9 +117,9 @@ export class WindowReader {
     } catch (error) {
       if (!(request instanceof URL) || !isRefusal(error)) throw error;
       this.#next = this.#query;
-      if (this.#restartedWithin === options.deadline) throw error;
-      this.#restartedWithin = options.deadline;
-      return this.readPage(options);
+      if (this.#restartedWithin === restartScope) throw error;
+      this.#restartedWithin = restartScope;
+      return this.readPage(options, restartScope);
     }
 
     if (!(request instanceof URL)) {

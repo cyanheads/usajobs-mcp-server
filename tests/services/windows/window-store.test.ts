@@ -5,7 +5,9 @@
  * @module tests/services/windows/window-store.test
  */
 
+import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Deadline } from '@/services/usajobs/deadline.js';
 import { isOutOfTime } from '@/services/usajobs/upstream-errors.js';
 import { UsajobsClient } from '@/services/usajobs/usajobs-client.js';
 import type { WindowQuery } from '@/services/windows/window-cache.js';
@@ -678,6 +680,49 @@ describe('the store of the process', () => {
     expect(() => getWindowStore()).toThrow('initWindowStore()');
     expect(initWindowStore(client)).not.toBe(store);
     disposeWindowStore();
+    client.dispose();
+  });
+
+  it('aborts active page turns immediately on disposeWindowStore(), even after the initiator left', async () => {
+    archive.latency = () => 10 * SECOND;
+    archive.records = postedIn(SCOPE, 900);
+    const client = new UsajobsClient('0.0.0');
+    const store = initWindowStore(client);
+    const firstOwner = new AbortController();
+    const secondOwner = new AbortController();
+
+    {
+      using firstDeadline = new Deadline(firstOwner.signal);
+      using secondDeadline = new Deadline(secondOwner.signal);
+      using firstReading = store.open([SCOPE], {
+        context: createMockContext(),
+        deadline: firstDeadline,
+      });
+      using secondReading = store.open([SCOPE], {
+        context: createMockContext(),
+        deadline: secondDeadline,
+      });
+
+      const first = track(firstReading.readAll());
+      await vi.advanceTimersByTimeAsync(SECOND);
+      const second = track(secondReading.readAll());
+      await vi.advanceTimersByTimeAsync(SECOND);
+      firstOwner.abort(new Error('Initiator left'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(first.result?.status).toBe('rejected');
+      expect(archive.inFlight).toHaveLength(1);
+      expect(archive.cancelled).toEqual([]);
+
+      disposeWindowStore();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(archive.inFlight).toEqual([]);
+      expect(archive.cancelled.map(pageName)).toEqual(['1360 2023-01-01..2026-12-22 #1']);
+      expect(second.result?.status).toBe('rejected');
+      expect(newPages()).toEqual(['1360 2023-01-01..2026-12-22 #1']);
+    }
+
+    expect(vi.getTimerCount()).toBe(0);
     client.dispose();
   });
 });

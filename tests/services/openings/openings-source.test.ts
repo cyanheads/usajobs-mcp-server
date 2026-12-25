@@ -4,7 +4,6 @@
  * @module tests/services/openings/openings-source.test
  */
 
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { requestContextService } from '@cyanheads/mcp-ts-core/utils';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { FilterQuery } from '@/services/announcements/filters.js';
@@ -399,8 +398,9 @@ describe('a caller that cancels', () => {
   }
 
   it('ends its own read of a scope, and is not told of a failure', async () => {
-    const error = await cancelled({ series: ['1360'] }, new Error('Changed my mind'));
-    expect(error).toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
+    const reason = new Error('Changed my mind');
+    const error = await cancelled({ series: ['1360'] }, reason);
+    expect(error).toBe(reason);
     expect(archive.cancelled.map(({ query }) => query.PositionSeries)).toEqual(['1360']);
   });
 

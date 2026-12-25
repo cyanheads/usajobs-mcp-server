@@ -9,7 +9,6 @@
  */
 
 import type { Announcement } from '../announcements/announcement.js';
-import { outOfTime } from '../usajobs/upstream-errors.js';
 import type { RequestOptions, UsajobsClient } from '../usajobs/usajobs-client.js';
 import { type Window, WindowCache, type WindowQuery, windowKey } from './window-cache.js';
 
@@ -53,6 +52,11 @@ export class WindowStore {
    */
   open(queries: readonly WindowQuery[], options: RequestOptions): WindowReading {
     return new WindowReading(this.#cache, queries, options);
+  }
+
+  /** Aborts every page read under way and forgets every window. */
+  dispose(): void {
+    this.#cache.dispose();
   }
 }
 
@@ -202,17 +206,8 @@ export class WindowReading implements Disposable {
 
   /** Reads the window's next page, or waits while another call does. */
   async #readPage(window: Window): Promise<void> {
-    const { deadline } = this.#options;
-    if (!window.turn) {
-      await window.readPage(this.#options);
-      this.#cache.trim();
-      return;
-    }
-    try {
-      await deadline.waitFor(window.turn);
-    } catch (error) {
-      throw deadline.expired ? outOfTime(error) : error;
-    }
+    await window.readPage(this.#options);
+    this.#cache.trim();
   }
 }
 
@@ -221,7 +216,7 @@ export class WindowReading implements Disposable {
  * decides when the call is done. One that another call is reading comes last.
  */
 function pickNext(windows: readonly Window[]): Window | undefined {
-  const urgency = ({ pagesLeft, turn }: Window) => (turn ? 0 : pagesLeft);
+  const urgency = ({ isReading, pagesLeft }: Window) => (isReading ? 0 : pagesLeft);
   let next: Window | undefined;
   for (const window of windows) if (!next || urgency(window) > urgency(next)) next = window;
   return next;
@@ -239,7 +234,8 @@ export function getWindowStore(): WindowStore {
   return store;
 }
 
-/** Forgets every window. Nothing needs stopping: the store reads only while a call waits on it. */
+/** Aborts every active page turn and forgets every window. */
 export function disposeWindowStore(): void {
+  store?.dispose();
   store = undefined;
 }
