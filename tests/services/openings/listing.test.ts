@@ -10,6 +10,7 @@ import {
   countOpenings,
   isOpening,
   type Listing,
+  rankSeriesByTitle,
   seriesFromTitles,
 } from '@/services/openings/listing.js';
 import { rawAnnouncementSchema } from '@/services/usajobs/raw-schemas.js';
@@ -148,5 +149,31 @@ describe('seriesFromTitles', () => {
 
   it('gives nothing for no words, rather than every series', () => {
     expect(find([])).toEqual([]);
+  });
+});
+
+describe('rankSeriesByTitle', () => {
+  const listing = listingOf(
+    announcement({ positionTitle: 'Harbor Pilot (Night)', ...series('5784') }),
+    announcement({ positionTitle: 'Harbor Pilot', ...series('5784', '0303') }),
+    announcement({ positionTitle: 'Harbor Clerk', ...series('0303') }),
+    announcement({ positionTitle: 'Harbor Porter', ...series('0302') }),
+    announcement({ positionTitle: 'IT Items Keeper', ...series('2210') }),
+    announcement({ positionTitle: 'Harbor Volunteer', jobcategories: null }),
+  );
+
+  it('pairs each matching series with its title-match count, most used first then by code', () => {
+    expect(rankSeriesByTitle(listing, ['harbor'])).toEqual([
+      ['0303', 2],
+      ['5784', 2],
+      ['0302', 1],
+    ]);
+    expect(rankSeriesByTitle(listing, ['pilot', 'harbor'])).toEqual([
+      ['5784', 2],
+      ['0303', 1],
+    ]);
+    expect(rankSeriesByTitle(listing, ['it'])).toEqual([['2210', 1]]);
+    expect(rankSeriesByTitle(listing, ['imaginary'])).toEqual([]);
+    expect(rankSeriesByTitle(listing, [])).toEqual([]);
   });
 });

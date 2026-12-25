@@ -51,18 +51,27 @@ export function countOpenings({ rows }: Listing): OpenCounts {
   };
 }
 
+/**
+ * Series codes of open announcements whose titles contain every word, paired with how many
+ * matching announcements carry each code, most used first then by code.
+ */
+export function rankSeriesByTitle(
+  { rows }: Listing,
+  words: readonly string[],
+): [code: string, matches: number][] {
+  if (words.length === 0) return [];
+  const wanted = [...new Set(words)];
+  const titled = rows.filter(
+    ({ searchText, title }) =>
+      // The search text holds the title's words, and is already split.
+      matchesEveryWord(wanted, searchText.split(' ')) && matchesEveryWord(wanted, toWords(title)),
+  );
+  return rank(titled.flatMap(({ series }) => series));
+}
+
 /** What `resolveSeries` takes to suggest series by the titles of open jobs. */
-export function seriesFromTitles({ rows }: Listing): SeriesFromTitles {
-  return (words) => {
-    if (words.length === 0) return [];
-    const wanted = [...new Set(words)];
-    const titled = rows.filter(
-      ({ searchText, title }) =>
-        // The search text holds the title's words, and is already split.
-        matchesEveryWord(wanted, searchText.split(' ')) && matchesEveryWord(wanted, toWords(title)),
-    );
-    return rank(titled.flatMap(({ series }) => series)).map(([code]) => code);
-  };
+export function seriesFromTitles(listing: Listing): SeriesFromTitles {
+  return (words) => rankSeriesByTitle(listing, words).map(([code]) => code);
 }
 
 function tally(

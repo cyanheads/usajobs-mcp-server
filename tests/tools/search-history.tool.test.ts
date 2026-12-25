@@ -169,15 +169,16 @@ describe('both surfaces', () => {
           'Year',
           'Announcements',
           'Open to the public',
+          'Groups not published',
           'Canceled',
           'Canceled share',
           'Statuses',
           'Pay plans',
         ],
-        ['2023', '0', '0', '0', '', '', ''],
-        ['2024', '0', '0', '0', '', '', ''],
-        ['2025', '1', '1', '1', '1', 'Job canceled 1', 'GS 1'],
-        ['2026 (partial)', '1', '1', '0', '0', 'Accepting applications 1', 'GS 1'],
+        ['2023', '0', '0', '0', '0', '', '', ''],
+        ['2024', '0', '0', '0', '0', '', '', ''],
+        ['2025', '1', '1', '0', '1', '1', 'Job canceled 1', 'GS 1'],
+        ['2026 (partial)', '1', '1', '0', '0', '0', 'Accepting applications 1', 'GS 1'],
       ],
       [
         ['Year', 'Pay plan', 'Grade', 'Period', 'Announcements', 'Median lowest', 'Median highest'],
@@ -211,6 +212,7 @@ describe('both surfaces', () => {
           partial: true,
           announcements: 1,
           open_to_public: 0,
+          groups_not_published: 1,
           canceled: 0,
           canceled_share: 0,
           by_status: [{ status: 'not published', announcements: 1 }],
@@ -267,6 +269,7 @@ describe('both surfaces', () => {
     const none = {
       announcements: 0,
       open_to_public: 0,
+      groups_not_published: 0,
       canceled: 0,
       by_status: [],
       pay_plans: [],
@@ -298,6 +301,57 @@ describe('both surfaces', () => {
     expect(printed).toContain(notice);
     expect(printed).toContain('- Announcements read: 0');
     expect(printed).toContain(retrieved_at);
+  });
+
+  it('reports groups_not_published beside open_to_public on both surfaces', async () => {
+    archive.records = [
+      // Mirrors VA 2018 record 497093100: hiringpaths null, serviceType/closingType/promotionPotential null.
+      sparseAnnouncement({
+        usajobsControlNumber: 497093100,
+        positionOpenDate: '2018-04-17',
+        positionCloseDate: '2018-05-02',
+        positionOpeningStatus: 'Candidate selected',
+        ...TIDES,
+        hiringpaths: null,
+      }),
+      announcement({
+        usajobsControlNumber: 497093101,
+        positionOpenDate: '2018-04-18',
+        ...TIDES,
+        ...openTo('Veterans'),
+      }),
+      announcement({
+        usajobsControlNumber: 497093102,
+        positionOpenDate: '2018-04-19',
+        ...TIDES,
+        ...openTo('The public'),
+      }),
+    ];
+
+    const result = await call({
+      series: ['1360'],
+      opened_from: '2018-01-01',
+      opened_to: '2018-12-31',
+    });
+
+    const data = dataOf<Data>(result);
+    expect(data.by_year).toMatchObject([
+      { year: 2018, announcements: 3, open_to_public: 1, groups_not_published: 1 },
+    ]);
+    const text = result.content.map((part) => (part.type === 'text' ? part.text : '')).join('\n');
+    expect(tablesIn(text)[0]).toEqual([
+      [
+        'Year',
+        'Announcements',
+        'Open to the public',
+        'Groups not published',
+        'Canceled',
+        'Canceled share',
+        'Statuses',
+        'Pay plans',
+      ],
+      ['2018', '3', '1', '1', '0', '0', 'Accepting applications 2; Candidate selected 1', 'GS 2'],
+    ]);
   });
 
   it('say how many there are of a scope that is too large', async () => {

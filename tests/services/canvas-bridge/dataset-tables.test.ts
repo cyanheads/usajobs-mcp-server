@@ -78,7 +78,6 @@ describe('the announcements table', () => {
       department: 'Department of Invented Affairs',
       department_code: 'QX',
       remote: false,
-      open_to_public: false,
       canceled: false,
       opens: '2026-12-14',
       closes: '2027-01-08',
@@ -86,6 +85,7 @@ describe('the announcements table', () => {
       location_count: 0,
       retrieved_at: '2026-12-22 16:58:30',
     });
+    expect(row.open_to_public).toBeNull();
     expect(Object.keys(row)).toHaveLength(38);
   });
 
@@ -156,8 +156,24 @@ describe('the announcements table', () => {
     expect(flags).toEqual([
       [true, false, null, false],
       [false, true, null, true],
-      [false, false, true, false],
+      [false, false, true, null],
     ]);
+  });
+
+  it('notes 2018 field transitions and NULL open_to_public in column descriptions', () => {
+    const describe = (table: string, column: string) =>
+      columnsOf(`df_test_${table}`).find(({ name }) => name === column)?.description;
+
+    expect(describe('announcements', 'open_to_public')).toContain('NULL');
+    expect(describe('announcements', 'open_to_public')).toContain('2018');
+    expect(describe('announcements', 'service_type')).toContain('August 2018');
+    expect(describe('announcements', 'service_type')).toContain('September 2018');
+    expect(describe('announcements', 'closing_type')).toContain('August 2018');
+    expect(describe('announcements', 'closing_type')).toContain('September 2018');
+    expect(describe('announcements', 'promotion_potential')).toContain('June 2018');
+    expect(describe('announcements', 'promotion_potential')).toContain('September 2018');
+    expect(describe('paths', 'path')).toContain('May 2018');
+    expect(describe('paths', 'path')).toContain('special-authorities');
   });
 
   it('names an agency from the code list only when the record has no name for it', async () => {

@@ -94,13 +94,26 @@ const entrySchema = z
 
 type Entry = z.infer<typeof entrySchema>;
 
+const relatedSeriesSchema = z
+  .object({
+    code: z.string().describe('Four-digit occupational series.'),
+    name: z.string().optional().describe('Name of the occupation.'),
+    matches: z
+      .int()
+      .describe('How many open announcements in this series have a title matching filter.'),
+    openings: z.int().describe('All open announcements in this series.'),
+  })
+  .describe('One series found in open job titles.');
+
+type RelatedSeriesEntry = z.infer<typeof relatedSeriesSchema>;
+
 /** Builds the tool. Only the way it treats an oversized `limit` depends on the gates. */
 export function buildListReferenceTool({ clampLimits }: Pick<ToolGates, 'clampLimits'>) {
   const pageSize = pageLimit({ cap: MAX_ENTRIES, clamp: clampLimits, rows: 'entries' });
 
   return tool(NAME, {
     description:
-      'Look up the codes and terms USAJOBS uses: hiring paths and who can apply under each, agencies, occupational series, pay plans, General Schedule grades, and announcement statuses. Use it to find the code for a name, to learn what a code means, or, with topic coverage, to see how current and complete the data here is.',
+      'Look up the codes and terms USAJOBS uses: hiring paths and who can apply under each, agencies, occupational series, pay plans, General Schedule grades, and announcement statuses. Use it to find the code for a name (or, for series, by words from open job titles), to learn what a code means, or, with topic coverage, to see how current and complete the data here is.',
     annotations: { readOnlyHint: true, openWorldHint: true },
     sourceUrl:
       'https://github.com/cyanheads/usajobs-mcp-server/blob/main/src/mcp-server/tools/definitions/list-reference.tool.ts',
@@ -110,7 +123,7 @@ export function buildListReferenceTool({ clampLimits }: Pick<ToolGates, 'clampLi
         'hiring_paths: the groups an announcement can accept. agencies: departments and the agencies in them. series: four-digit occupation codes. pay_plans: two-letter pay systems, such as GS. grades: the education or experience GS grades usually ask for. statuses: how far along an announcement is. coverage: how recent the listing of open announcements is, how far back history goes, and what a keyword search looks at.',
       ),
       filter: blankAsUnset(z.string().max(MAX_FILTER_LENGTH)).describe(
-        'A code, an acronym, or words from the name; the start of a word is enough. For series, a group such as 0800 lists every series that begins with 08. For grades, one grade such as GS-9. Leave it out to list every entry in use.',
+        'A code, an acronym, or words from the name; the start of a word is enough. For series, a group such as 0800 lists every series that begins with 08, and a word query also checks open job titles on page 1 when a recent listing is loaded. For grades, one grade such as GS-9. Leave it out to list every entry in use.',
       ),
       parent: blankAsUnset(z.string().max(MAX_FILTER_LENGTH)).describe(
         'For topic agencies, the department or group whose agencies to list, as a code, acronym, or name: HS, DHS, or Homeland Security. filter then looks among those alone.',
@@ -126,6 +139,12 @@ export function buildListReferenceTool({ clampLimits }: Pick<ToolGates, 'clampLi
       entries: z
         .array(entrySchema)
         .describe('The matching entries, in an order that stays the same from page to page.'),
+      related_series: z
+        .array(relatedSeriesSchema)
+        .optional()
+        .describe(
+          'On page 1 of a word-filtered series lookup, up to 10 series of open jobs whose titles match filter, most title matches first. Present only when a recent listing is loaded and at least one title matches.',
+        ),
       next_cursor: nextCursorField,
     }),
 
@@ -140,7 +159,9 @@ export function buildListReferenceTool({ clampLimits }: Pick<ToolGates, 'clampLi
       counts_as_of: z
         .string()
         .optional()
-        .describe('When the announcements counted in open_announcements were read from USAJOBS.'),
+        .describe(
+          'When the announcements counted in open_announcements and related_series were read from USAJOBS.',
+        ),
       notice: z.string().optional().describe('What to know about this result.'),
     },
 
@@ -190,7 +211,11 @@ export function buildListReferenceTool({ clampLimits }: Pick<ToolGates, 'clampLi
           ? undefined
           : await resolveOneAgency(parentName, { deadline, fail: ctx.fail });
       const sources = { codeLists: getCodeLists(), snapshot: getOpeningsSnapshot() };
-      const matches = await findReferences({ filter, parent, topic }, sources, deadline);
+      const matches = await findReferences(
+        { filter, includeRelated: after === undefined, parent, topic },
+        sources,
+        deadline,
+      );
       const total = matches.entries.length;
       ctx.enrich.total(total);
       ctx.enrich({
@@ -223,6 +248,9 @@ export function buildListReferenceTool({ clampLimits }: Pick<ToolGates, 'clampLi
       const shown = ordered.slice(start, start + page.limit);
       const entries = shown.map(toEntry);
 
+      const related = after ? undefined : matches.relatedSeries;
+      const isWordSeriesPage1 = !after && matches.wordSeriesFilter === true;
+
       const notices = page.notice === undefined ? [] : [page.notice];
       if (typedParent !== undefined && topic !== 'agencies') {
         notices.push('parent works only with topic agencies, so it was left out.');
@@ -235,11 +263,21 @@ export function buildListReferenceTool({ clampLimits }: Pick<ToolGates, 'clampLi
         );
       }
       if (total === 0) {
-        notices.push(
-          parent
-            ? explainNoneWithin(parent, filter)
-            : `No ${topic} entry matches. Try the start of one word of the name, or omit filter to list them all.`,
-        );
+        if (isWordSeriesPage1) {
+          notices.push(
+            related
+              ? 'No series name matches, so entries is empty; related_series lists the series of open jobs whose titles match.'
+              : hasCounts
+                ? 'No series entry or open job title matches. Try the start of one word, keywords in usajobs_search_openings, or omit filter to list them all.'
+                : 'No series entry matches. No recent listing is loaded to check open job titles; use keywords in usajobs_search_openings instead.',
+          );
+        } else {
+          notices.push(
+            parent
+              ? explainNoneWithin(parent, filter)
+              : `No ${topic} entry matches. Try the start of one word of the name, or omit filter to list them all.`,
+          );
+        }
       } else if (entries.length === 0) {
         notices.push('This cursor is past the last entry.');
       } else if (matches.group !== undefined) {
@@ -250,12 +288,21 @@ export function buildListReferenceTool({ clampLimits }: Pick<ToolGates, 'clampLi
         notices.push(
           `This is OPM's general guidance (${GS_GRADES_URL}). Each announcement sets its own requirements.`,
         );
+      } else if (isWordSeriesPage1) {
+        if (related) {
+          notices.push('related_series lists the series of open jobs whose titles match.');
+        } else if (!hasCounts) {
+          notices.push(
+            'No recent listing is loaded to check open job titles; use keywords in usajobs_search_openings to find series used for this title.',
+          );
+        }
       }
       if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
 
       const last = shown.at(-1);
       return {
         entries,
+        ...(related && { related_series: related.map((one) => ({ ...one })) }),
         ...(last &&
           start + shown.length < total && {
             next_cursor: encodeCursor(query, {
@@ -266,8 +313,15 @@ export function buildListReferenceTool({ clampLimits }: Pick<ToolGates, 'clampLi
       };
     },
 
-    format({ entries, next_cursor }) {
+    format({ entries, next_cursor, related_series }) {
       const lines = entries.length > 0 ? entries.map(renderEntry) : ['No entries.'];
+      if (related_series && related_series.length > 0) {
+        lines.push(
+          '',
+          '**Related series (from open job titles)**',
+          ...related_series.map(renderRelatedSeries),
+        );
+      }
       if (next_cursor !== undefined) lines.push('', renderNextCursor(next_cursor));
       return [{ type: 'text', text: lines.join('\n') }];
     },
@@ -339,4 +393,12 @@ function renderEntry(entry: Entry): string {
     ...(open === undefined ? [] : [`open announcements: ${open}`]),
     ...(description === undefined ? [] : [escapeMarkdownInline(description)]),
   ].join(' · ');
+}
+
+function renderRelatedSeries({ code, matches, name, openings }: RelatedSeriesEntry): string {
+  const head =
+    name === undefined
+      ? `- **${escapeMarkdownInline(code)}**`
+      : `- **${escapeMarkdownInline(code)}** ${escapeMarkdownInline(name)}`;
+  return `${head} · title matches: ${matches} · open announcements: ${openings}`;
 }

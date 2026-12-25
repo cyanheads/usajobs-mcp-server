@@ -8,7 +8,12 @@ import { judgeAgency, toAgencyTarget } from '../announcements/filters.js';
 import { matchesEveryWord, toWords } from '../announcements/word-match.js';
 import { STRAYS, THIN_START } from '../history/history-notices.js';
 import { FIRST_COVERED_YEAR, MAX_HISTORY_ANNOUNCEMENTS } from '../history/history-plan.js';
-import { countOpenings, type Listing } from '../openings/listing.js';
+import {
+  countOpenings,
+  type Listing,
+  type OpenCounts,
+  rankSeriesByTitle,
+} from '../openings/listing.js';
 import type { OpeningsSnapshot, SnapshotCoverage } from '../openings/openings-snapshot.js';
 import type { Deadline } from '../usajobs/deadline.js';
 import { describeProgress } from '../windows/page-progress.js';
@@ -23,8 +28,10 @@ import {
 import { GS_GRADE_RANGES, GS_GRADES_CHECKED_ON, type GsGradeRange } from './gs-grades.js';
 import { CUSTOM_PATH, HIRING_PATHS, HIRING_PATHS_CHECKED_ON } from './hiring-paths.js';
 import { agencyNamed, findByWords, payPlanNamed } from './resolve.js';
-import { isSeriesGroup, seriesByCode, seriesIn } from './series-codes.js';
+import { isGradeText, isSeriesGroup, seriesByCode, seriesIn } from './series-codes.js';
 import { ANNOUNCEMENT_STATUSES, STATUSES_CHECKED_ON } from './statuses.js';
+
+const MAX_RELATED_SERIES = 10;
 
 export const REFERENCE_TOPICS = [
   'hiring_paths',
@@ -59,15 +66,27 @@ export interface ReferenceEntry {
   readonly parent?: { readonly code: string; readonly label: string | undefined };
 }
 
+/** An occupational series found in the titles of open job announcements. */
+export interface RelatedSeries {
+  readonly code: string;
+  readonly matches: number;
+  readonly name?: string;
+  readonly openings: number;
+}
+
 export interface ReferenceMatches {
-  /** The time of the listing that `openAnnouncements` was counted in. ISO 8601, UTC. */
+  /** The time of the listing that `openAnnouncements` and `relatedSeries` were read from. ISO 8601, UTC. */
   readonly countsAsOf?: string;
   /** Every match, in the topic's own order. */
   readonly entries: readonly ReferenceEntry[];
   /** The code of the group whose series the entries are. Absent unless the filter was one. */
   readonly group?: string;
+  /** Up to 10 series of open jobs whose titles match a word filter on topic `series`. */
+  readonly relatedSeries?: readonly RelatedSeries[];
   /** When a code list was loaded (ISO 8601, UTC), or the day a fixed table was last checked. */
   readonly retrievedAt: string;
+  /** True on topic `series` when `filter` is a word query eligible for open-title lookup. */
+  readonly wordSeriesFilter?: boolean;
 }
 
 /** Where the topics that are not fixed tables come from. */
@@ -79,6 +98,8 @@ export interface ReferenceSources {
 /** What to look up. */
 export interface ReferenceQuery {
   readonly filter?: string | undefined;
+  /** Whether to compute `relatedSeries` on topic `series` when a listing is loaded. Default true. */
+  readonly includeRelated?: boolean | undefined;
   /** The department or group to stay within. Only agencies have one. */
   readonly parent?: CodeEntry | undefined;
   readonly topic: ReferenceTopic;
@@ -92,7 +113,7 @@ export interface ReferenceQuery {
  * @throws {McpError} `upstream_unavailable` when a code list has never loaded and can't be now.
  */
 export async function findReferences(
-  { filter, parent, topic }: ReferenceQuery,
+  { filter, includeRelated, parent, topic }: ReferenceQuery,
   { codeLists, snapshot }: ReferenceSources,
   deadline: Deadline,
 ): Promise<ReferenceMatches> {
@@ -102,15 +123,23 @@ export async function findReferences(
     case 'pay_plans': {
       const list = await codeLists.read(topic, deadline);
       const openings = await snapshot.peek();
-      const countOpen = openings && openCounter(topic, list, openings);
+      const counts = openings && countOpenings(openings);
+      const countOpen = openings && counts && openCounter(topic, list, openings, counts);
       const group = topic === 'series' ? seriesGroupNamed(filter, list) : undefined;
       const found = group ? seriesIn(group, list) : searchCodeList(topic, list, filter, parent);
+      const titleWords = topic === 'series' ? seriesTitleWords(filter, list) : undefined;
+      const relatedSeries =
+        titleWords && includeRelated !== false && openings && counts
+          ? findRelatedSeries(titleWords, list, openings, counts.series)
+          : undefined;
       return {
         entries: found.map((entry) => ({
           ...toReferenceEntry(entry, list),
           ...(countOpen && { openAnnouncements: countOpen(entry) }),
         })),
         ...(group && { group }),
+        ...(relatedSeries && relatedSeries.length > 0 && { relatedSeries }),
+        ...(titleWords && { wordSeriesFilter: true }),
         retrievedAt: list.loadedAt,
         ...(openings && { countsAsOf: openings.asOf }),
       };
@@ -160,13 +189,45 @@ function toReferenceEntry({ parent, ...entry }: CodeEntry, { byCode }: CodeList)
     : { ...entry, parent: { code: parent, label: byCode.get(parent)?.label } };
 }
 
+/** The query words to match against open job titles, or undefined for non-word series filters. */
+function seriesTitleWords(
+  filter: string | undefined,
+  series: CodeList,
+): readonly string[] | undefined {
+  if (filter === undefined) return undefined;
+  const words = toWords(filter);
+  if (words.length === 0) return undefined;
+  if (seriesByCode(filter, series) !== undefined || isGradeText(words)) return undefined;
+  return words;
+}
+
+/** Top occupational series whose open job titles contain every query word. */
+function findRelatedSeries(
+  words: readonly string[],
+  { byCode }: CodeList,
+  openings: Listing,
+  seriesCounts: ReadonlyMap<string, number>,
+): RelatedSeries[] {
+  return rankSeriesByTitle(openings, words)
+    .slice(0, MAX_RELATED_SERIES)
+    .map(([code, matches]) => {
+      const name = byCode.get(code)?.label;
+      return {
+        code,
+        ...(name !== undefined && { name }),
+        matches,
+        openings: seriesCounts.get(code) ?? 0,
+      };
+    });
+}
+
 /** Counts the open announcements that a search for an entry of this list covers. */
 function openCounter(
   name: CodeListName,
   list: CodeList,
   openings: Listing,
+  { agencies, payPlans, series }: OpenCounts,
 ): (entry: CodeEntry) => number {
-  const { agencies, payPlans, series } = countOpenings(openings);
   switch (name) {
     case 'series':
       return ({ code }) => series.get(code) ?? 0;
@@ -302,7 +363,7 @@ function toGradeEntry({ code, description, label }: GsGradeRange): ReferenceEntr
 const HISTORY_COVERAGE: ReferenceEntry = {
   code: 'history',
   label: 'Past announcements',
-  description: `usajobs_search_history covers announcements opened since ${FIRST_COVERED_YEAR}, whatever became of them. ${STRAYS} ${THIN_START} One search reads at most ${MAX_HISTORY_ANNOUNCEMENTS.toLocaleString('en-US')}, and only counts a larger scope.`,
+  description: `usajobs_search_history covers announcements opened since ${FIRST_COVERED_YEAR}, whatever became of them. ${STRAYS} ${THIN_START} Several fields changed in 2018: fed-competitive, fed-internal-search, and land hiring paths start in May 2018 (earlier internal jobs were mostly special-authorities or custom, and some February to April 2018 records publish no paths), promotion_potential is often absent before June 2018 (with None from September 2018), and service_type and closing_type are almost always absent before August 2018 and populated from September 2018 on. One search reads at most ${MAX_HISTORY_ANNOUNCEMENTS.toLocaleString('en-US')}, and only counts a larger scope.`,
 };
 
 const KEYWORD_COVERAGE: ReferenceEntry = {

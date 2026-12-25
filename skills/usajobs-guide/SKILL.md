@@ -4,7 +4,7 @@ description: Gates for the usajobs_* tools over US federal job announcements. Co
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.0"
+  version: "1.1"
 ---
 
 ## Scope
@@ -31,7 +31,7 @@ What agencies advertised on USAJOBS, open or past. No key is needed. There are n
 
 ### Before reporting pay
 
-7. **Read pay for one place from announcements for that place alone.** A range runs from the lowest grade in the cheapest location to the highest grade in the dearest. For what a grade pays in a city, use announcements in the same series with `grade_min` equal to `grade_max` and that city as the only location. Those nearly always agree, so a few are enough. Nurses are the main exception, with several scales in one grade. "Location Negotiable" and remote each count as one location but span many.
+7. **Read pay for one place from announcements for that place alone.** A range runs from the lowest grade in the cheapest location to the highest grade in the dearest. For what a grade pays in a city, use announcements in the same series with `grade_min` equal to `grade_max` and that city as the only location. Those nearly always agree, so a few are enough. Physicians (`0602`) and nurses (`0610`) are the main exceptions, with several scales or specialty bands in one pay plan and grade — compare within one specialty. "Location Negotiable" and remote each count as one location but span many.
 8. **Don't translate GS grades into other pay plans.** Some agencies use bands or letters, so a search by GS grade finds nothing there. To find jobs at a similar level, drop the grade and set `salary_min` to what the GS grade pays (Gate 7). That tests only the top of a range, so check the bottom of each match.
 
 ### Before reporting counts
@@ -49,7 +49,7 @@ What agencies advertised on USAJOBS, open or past. No key is needed. There are n
    |:-------|:-----|:----------|
    | Federal employee | `fed-competitive`, `fed-excepted`, or both if they don't know, and their department as `current_agency` | A 1 under Position Occupied, block 34 of their SF-50, is the competitive service |
    | Former federal employee | `fed-competitive` | The text has to name former employees or reinstatement. Some take only current employees |
-   | Student | `student`, with `internships` in `appointment_types` | `targeted_only` drops most internships, because the public can apply for them too |
+   | Student | Run two searches: `student` with `internships` in `appointment_types`, and `student` with `targeted_only: true` (no `appointment_types`) | Many student internships use `Permanent`, `Temporary`, or other appointment types, while `targeted_only` alone drops internships also open to the public |
 
 2. Shortlist by place, pay, and closing date (Gates 5 to 8).
 3. Open each one with `usajobs_get_announcement` and check who may apply, telework, and the second posting (Gates 1, 3, 4, 6).
@@ -60,7 +60,7 @@ What agencies advertised on USAJOBS, open or past. No key is needed. There are n
 
 **SQL over history.** Where the SQL tools are listed, the first page of a history result stages all its matches as four tables, named in `dataset`: `<dataset>_announcements`, `_locations`, `_paths`, and `_series`. Call `usajobs_dataframe_describe` with the dataset name for the columns, then `usajobs_dataframe_query`. Every history call stages a dataset of its own, and one query can name several. They last six hours at most, less when newer ones need the room.
 
-- History has no filter for the groups an announcement accepted. Join `_paths` for that.
+- History has no filter for the groups an announcement accepted. Join `_paths` for that. Before May 2018, `fed-competitive`, `fed-internal-search`, and `land` were rare or unused (internal jobs were mostly `special-authorities` or `custom`); `service_type` and `closing_type` start in August–September 2018, and `promotion_potential` is often NULL before June 2018. `open_to_public` is NULL when no hiring paths were published (mostly February–April 2018), so `WHERE NOT open_to_public` excludes unknown rows.
 - `_paths`, `_series`, and `_locations` have several rows for one announcement. After a join, count `DISTINCT control_number`.
 - Datasets can overlap, and `UNION` over all columns keeps both copies because `retrieved_at` differs. Select named columns without it.
 - For Gate 7, `location_count = 1` still lets in remote and negotiable jobs. Join `_locations` and require `state IS NOT NULL`.

@@ -174,6 +174,9 @@ const outputSchema = z.object({
             ),
           announcements: announcementCount,
           open_to_public: z.int().describe('How many of them accepted the public.'),
+          groups_not_published: z
+            .int()
+            .describe('How many of them published no hiring paths, so who could apply is unknown.'),
           canceled: canceledCount,
           canceled_share: z
             .number()
@@ -728,6 +731,7 @@ function renderSummary({
         Year: ({ partial, year }) => (partial ? `${year} (partial)` : year),
         Announcements: ({ announcements }) => announcements,
         'Open to the public': ({ open_to_public }) => open_to_public,
+        'Groups not published': ({ groups_not_published }) => groups_not_published,
         Canceled: ({ canceled }) => canceled,
         'Canceled share': ({ canceled_share }) => canceled_share,
         Statuses: ({ by_status }) =>

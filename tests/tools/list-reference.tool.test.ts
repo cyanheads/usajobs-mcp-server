@@ -110,28 +110,39 @@ const open = (...records: Partial<AnnouncementRecord>[]) =>
 
 describe('both surfaces', () => {
   it('carry the same data for every topic, with every field in use', async () => {
-    await hold(open({ hiringAgencyCode: 'QXTB', payScale: 'GS', ...inSeries('1360') }));
+    await hold(
+      open({
+        hiringAgencyCode: 'QXTB',
+        payScale: 'GS',
+        positionTitle: 'Ocean Firefighter',
+        ...inSeries('1360'),
+      }),
+    );
     const paths = new Set<string>();
 
     for (const input of [
       ...TOPICS.map((topic) => ({ topic, limit: 1000 })),
       { topic: 'agencies', filter: 'KSOL' },
       { topic: 'agencies', limit: 2 },
+      { topic: 'series', filter: 'firefighter' },
     ]) {
       const result = await call(input);
       const data = dataOf<Data>(result);
       const written = plainText(result);
-      expect(data.entries.length).toBeGreaterThan(0);
+      if (input.filter !== 'firefighter') expect(data.entries.length).toBeGreaterThan(0);
       for (const [path, value] of leavesOf(data)) {
         paths.add(path);
         expect(written, `${input.topic} ${path}`).toContain(String(value));
       }
     }
 
-    const { entries, ...others } = listReferenceTool.output.shape;
+    const { entries, related_series, ...others } = listReferenceTool.output.shape;
     expect([...paths].sort()).toEqual(
       [
         ...Object.keys(entries.element.shape).map((field) => `entries[].${field}`),
+        ...Object.keys(related_series.unwrap().element.shape).map(
+          (field) => `related_series[].${field}`,
+        ),
         ...Object.keys(others),
         ...Object.keys(listReferenceTool.enrichment ?? {}),
       ].sort(),
@@ -439,12 +450,18 @@ describe('a filter', () => {
     const data = await list({ topic, filter });
     expect(codesOf(data)).toEqual(codes);
     expect(data.totalCount).toBe(codes.length);
+    const wordSeriesNoListing =
+      topic === 'series' && ['GS-2210-12', 'Nurse', 'nurses', 'Electrician'].includes(filter);
     expect(data.notice).toBe(
-      codes.length === 0
-        ? `No ${topic} entry matches. Try the start of one word of the name, or omit filter to list them all.`
-        : topic === 'grades'
-          ? GRADES_NOTICE
-          : undefined,
+      wordSeriesNoListing
+        ? codes.length === 0
+          ? 'No series entry matches. No recent listing is loaded to check open job titles; use keywords in usajobs_search_openings instead.'
+          : 'No recent listing is loaded to check open job titles; use keywords in usajobs_search_openings to find series used for this title.'
+        : codes.length === 0
+          ? `No ${topic} entry matches. Try the start of one word of the name, or omit filter to list them all.`
+          : topic === 'grades'
+            ? GRADES_NOTICE
+            : undefined,
     );
   });
 
@@ -1077,7 +1094,7 @@ describe('coverage', () => {
       'The copy that usajobs_search_openings answers from, renewed about every three hours. None is loaded now. A search starts loading it, which takes a minute or more.',
     );
     expect(describedBy(data, 'history')).toBe(
-      'usajobs_search_history covers announcements opened since 2017, whatever became of them. Announcements before 2017 are stray records. Most announcements that closed before March 2017 are missing, so counts for earlier months and for 2017 as a whole are too low; from March 2017 on they are reliable. One search reads at most 10,000, and only counts a larger scope.',
+      'usajobs_search_history covers announcements opened since 2017, whatever became of them. Announcements before 2017 are stray records. Most announcements that closed before March 2017 are missing, so counts for earlier months and for 2017 as a whole are too low; from March 2017 on they are reliable. Several fields changed in 2018: fed-competitive, fed-internal-search, and land hiring paths start in May 2018 (earlier internal jobs were mostly special-authorities or custom, and some February to April 2018 records publish no paths), promotion_potential is often absent before June 2018 (with None from September 2018), and service_type and closing_type are almost always absent before August 2018 and populated from September 2018 on. One search reads at most 10,000, and only counts a larger scope.',
     );
     expect(describedBy(data, 'keywords')).toContain('The text of an announcement is not searched.');
   });
@@ -1417,6 +1434,225 @@ describe('errors', () => {
     await advance(5 * SECOND);
     expect((await list({ topic: 'agencies' })).totalCount).toBe(13);
     expect(codeLists.requests).toHaveLength(1);
+  });
+});
+
+describe('related_series from open job titles', () => {
+  const withTitle = (positionTitle: string, ...seriesCodes: string[]) => ({
+    positionTitle,
+    ...inSeries(...seriesCodes),
+  });
+
+  it('finds series from open job titles when no series name matches, on both surfaces', async () => {
+    await hold(
+      open(
+        withTitle('Wildland Firefighter', '0303'),
+        withTitle('Structural Firefighter', '0303'),
+        withTitle('Firefighter Pilot', '1360'),
+        withTitle('Clerk', '0303'),
+        withTitle('Ocean Scientist', '1360'),
+        withTitle('Ocean Scientist', '1360'),
+      ),
+    );
+    const beforeArchive = archive.requests.length;
+
+    const result = await call({ topic: 'series', filter: 'firefighter' });
+    const data = dataOf<Data>(result);
+
+    expect(data.entries).toEqual([]);
+    expect(data.totalCount).toBe(0);
+    expect(data.counts_as_of).toBe('2026-12-22T17:00:00.000Z');
+    expect(data.related_series).toEqual([
+      {
+        code: '0303',
+        name: 'Miscellaneous Clerk And Assistant',
+        matches: 2,
+        openings: 3,
+      },
+      {
+        code: '1360',
+        name: 'Oceanography',
+        matches: 1,
+        openings: 3,
+      },
+    ]);
+    expect(data.notice).toBe(
+      'No series name matches, so entries is empty; related_series lists the series of open jobs whose titles match.',
+    );
+    const written = plainText(result);
+    expect(written).toContain('No entries.');
+    expect(written).toContain('**Related series (from open job titles)**');
+    expect(written).toContain(
+      '- **0303** Miscellaneous Clerk And Assistant · title matches: 2 · open announcements: 3',
+    );
+    expect(written).toContain('- **1360** Oceanography · title matches: 1 · open announcements: 3');
+    expect(archive.requests).toHaveLength(beforeArchive);
+  });
+
+  it('retains codes already in entries and emits the title notice when both match', async () => {
+    await hold(
+      open(
+        withTitle('Registered Nurse', '0610'),
+        withTitle('Registered Nurse', '0610'),
+        withTitle('Clinical Nurse Coordinator', '0303'),
+        withTitle('Nurse Practitioner', '0610'),
+      ),
+    );
+
+    const result = await call({ topic: 'series', filter: 'nurse' });
+    const data = dataOf<Data>(result);
+
+    expect(codesOf(data)).toEqual(['0605', '0610', '0620']);
+    expect(data.related_series).toEqual([
+      { code: '0610', name: 'Nurse', matches: 3, openings: 3 },
+      { code: '0303', name: 'Miscellaneous Clerk And Assistant', matches: 1, openings: 1 },
+    ]);
+    expect(data.notice).toBe('related_series lists the series of open jobs whose titles match.');
+    const written = plainText(result);
+    expect(written).toContain('- **0610** Nurse · open announcements: 3');
+    expect(written).toContain('- **0610** Nurse · title matches: 3 · open announcements: 3');
+  });
+
+  it('orders ties by code ascending, caps at 10, and omits name when absent from the list', async () => {
+    const extraSeries = Array.from({ length: 11 }, (_, i) =>
+      code({ Code: String(4001 + i), Value: `Trade ${i}` }),
+    );
+    codeLists.instead = () => json(codeListBody([...ENTRIES.occupationalseries, ...extraSeries]));
+    await hold(
+      open(
+        withTitle('Cyber Lead', '4010'),
+        withTitle('Cyber Lead', '4010'),
+        ...Array.from({ length: 9 }, (_, i) => withTitle('Cyber Analyst', String(4001 + i))),
+        withTitle('Cyber Analyst', '4011'),
+        // Series code absent from the loaded code list, tied at 2 matches so it lands in top 10.
+        withTitle('Cyber Specialist', '8888'),
+        withTitle('Cyber Engineer', '8888'),
+      ),
+    );
+
+    const data = await list({ topic: 'series', filter: 'cyber' });
+    expect(data.related_series).toHaveLength(10);
+    expect(data.related_series?.map(({ code: one, matches }) => [one, matches])).toEqual([
+      ['4010', 2],
+      ['8888', 2],
+      ['4001', 1],
+      ['4002', 1],
+      ['4003', 1],
+      ['4004', 1],
+      ['4005', 1],
+      ['4006', 1],
+      ['4007', 1],
+      ['4008', 1],
+    ]);
+    expect(data.related_series?.[1]).toEqual({ code: '8888', matches: 2, openings: 2 });
+    expect(data.related_series?.[1]).not.toHaveProperty('name');
+  });
+
+  it('escapes Markdown in related_series names on content[] while keeping raw structuredContent', async () => {
+    const label = 'Fire *Ops* [a](b) `x` _y_';
+    codeLists.instead = () => json(codeListBody([code({ Code: '0081', Value: label })]));
+    await hold(open(withTitle('Firefighter', '0081')));
+
+    const result = await call({ topic: 'series', filter: 'firefighter' });
+    expect(dataOf<Data>(result).related_series).toEqual([
+      { code: '0081', name: label, matches: 1, openings: 1 },
+    ]);
+    expect(plainText(result)).toContain(
+      `- **0081** ${label} · title matches: 1 · open announcements: 1`,
+    );
+    const raw = result.content.map((part) => (part.type === 'text' ? part.text : '')).join('');
+    for (const markup of ['*Ops*', '[a](', '`x`', '_y_']) {
+      expect(raw).not.toContain(` ${markup}`);
+    }
+  });
+
+  it.each([
+    ['unfiltered', undefined],
+    ['blank', '   '],
+    ['punctuation-only', '***'],
+    ['series code', '2210'],
+    ['pay-plan-prefixed code', 'GS-2210'],
+    ['code with name', '0343 Management And Program Analysis'],
+    ['series group', '0600'],
+    ['grade text GS-12', 'GS-12'],
+    ['grade number 12', '12'],
+    ['grade range', 'GS-11 to GS-13'],
+  ])('omits related_series for %s filter (%o)', async (_, filter) => {
+    await hold(
+      open(
+        withTitle('IT Specialist 2210 GS-2210 GS-12 grade 12', '2210'),
+        withTitle('Program Analyst 0343 GS-11 to GS-13', '0343'),
+        withTitle('Nurse 0600', '0610'),
+      ),
+    );
+
+    const data = await list({ topic: 'series', filter });
+    expect(data).not.toHaveProperty('related_series');
+    expect(data.notice ?? '').not.toContain('related_series');
+    expect(data.notice ?? '').not.toContain('open job titles');
+  });
+
+  it.each(TOPICS.filter((topic) => topic !== 'series'))(
+    'omits related_series for topic %s',
+    async (topic) => {
+      await hold(open(withTitle('Firefighter', '0303')));
+      const data = await list({ topic, filter: 'firefighter' });
+      expect(data).not.toHaveProperty('related_series');
+    },
+  );
+
+  it('omits related_series and its notice on page 2+', async () => {
+    await hold(open(withTitle('Registered Nurse', '0610'), withTitle('Nurse Aide', '0620')));
+
+    const first = await list({ topic: 'series', filter: 'nurse', limit: 1 });
+    expect(first.related_series).toHaveLength(2);
+    expect(first.notice).toBe('related_series lists the series of open jobs whose titles match.');
+
+    const second = await list({
+      topic: 'series',
+      filter: 'nurse',
+      limit: 1,
+      cursor: first.next_cursor,
+    });
+    expect(second).not.toHaveProperty('related_series');
+    expect(second).not.toHaveProperty('notice');
+  });
+
+  it('never starts a snapshot load when unloaded, and notices for empty and non-empty entries', async () => {
+    archive.records = open(withTitle('Wildland Firefighter', '0303'));
+
+    const empty = await list({ topic: 'series', filter: 'firefighter' });
+    expect(empty.entries).toEqual([]);
+    expect(empty).not.toHaveProperty('related_series');
+    expect(empty.notice).toBe(
+      'No series entry matches. No recent listing is loaded to check open job titles; use keywords in usajobs_search_openings instead.',
+    );
+
+    const matched = await list({ topic: 'series', filter: 'nurse' });
+    expect(codesOf(matched)).toEqual(['0605', '0610', '0620']);
+    expect(matched).not.toHaveProperty('related_series');
+    expect(matched.notice).toBe(
+      'No recent listing is loaded to check open job titles; use keywords in usajobs_search_openings to find series used for this title.',
+    );
+
+    await advance(10 * SECOND);
+    expect(archive.requests).toEqual([]);
+  });
+
+  it('handles zero title matches with a loaded listing for empty vs non-empty entries', async () => {
+    await hold(open(withTitle('Clerk', '0303')));
+
+    const empty = await list({ topic: 'series', filter: 'zebraxyz' });
+    expect(empty.entries).toEqual([]);
+    expect(empty).not.toHaveProperty('related_series');
+    expect(empty.notice).toBe(
+      'No series entry or open job title matches. Try the start of one word, keywords in usajobs_search_openings, or omit filter to list them all.',
+    );
+
+    const matched = await list({ topic: 'series', filter: 'oceanography' });
+    expect(codesOf(matched)).toEqual(['1360']);
+    expect(matched).not.toHaveProperty('related_series');
+    expect(matched).not.toHaveProperty('notice');
   });
 });
 

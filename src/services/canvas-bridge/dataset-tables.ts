@@ -147,7 +147,8 @@ const announcements = defineTable<AnnouncementEntry>(
     {
       name: 'promotion_potential',
       type: 'VARCHAR',
-      description: 'Highest grade reachable without competing again, or None.',
+      description:
+        'Highest grade reachable without competing again, or None. Often NULL before June 2018; None starts in September 2018.',
       value: ({ row }) => row.promotionPotential,
     },
     {
@@ -203,7 +204,8 @@ const announcements = defineTable<AnnouncementEntry>(
     {
       name: 'service_type',
       type: 'VARCHAR',
-      description: 'Competitive, Excepted, or Senior Executive.',
+      description:
+        'Competitive, Excepted, or Senior Executive. Almost always NULL before August 2018; populated from September 2018 on.',
       value: ({ row }) => row.serviceType,
     },
     {
@@ -234,7 +236,8 @@ const announcements = defineTable<AnnouncementEntry>(
     {
       name: 'closing_type',
       type: 'VARCHAR',
-      description: 'Such as Closing Date, or Applicant Cut-Off, which can close before that day.',
+      description:
+        'Such as Closing Date, or Applicant Cut-Off, which can close before that day. Almost always NULL before August 2018; populated from September 2018 on.',
       value: ({ row }) => row.closingType,
     },
     {
@@ -259,8 +262,9 @@ const announcements = defineTable<AnnouncementEntry>(
     {
       name: 'open_to_public',
       type: 'BOOLEAN',
-      description: 'Whether anyone could apply, and not only certain groups.',
-      value: ({ row }) => row.openTo.includes(PUBLIC_PATH),
+      description:
+        'Whether anyone could apply, and not only certain groups. NULL when no hiring paths were published (mostly February to April 2018).',
+      value: ({ row }) => (row.openTo.length === 0 ? undefined : row.openTo.includes(PUBLIC_PATH)),
     },
     {
       name: 'canceled',
@@ -352,7 +356,7 @@ const paths = defineTable<Part<string>>('paths', ({ rows }) => parts(rows, (row)
     name: 'path',
     type: 'VARCHAR',
     description:
-      'Hiring path code of the group, such as public, vet, or fed-competitive. NULL for a group without a code.',
+      'Hiring path code of the group, such as public, vet, or fed-competitive. NULL for a group without a code. fed-competitive, fed-internal-search, and land start in May 2018; earlier internal jobs were mostly special-authorities or custom.',
     value: ({ part }) => findHiringPath(part)?.code,
   },
   {

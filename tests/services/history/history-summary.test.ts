@@ -58,6 +58,7 @@ describe('the years', () => {
         year: 2023,
         announcements: 3,
         open_to_public: 1,
+        groups_not_published: 2,
         canceled: 1,
         canceled_share: 0.333,
         by_status: [
@@ -74,6 +75,7 @@ describe('the years', () => {
         year: 2024,
         announcements: 1,
         open_to_public: 0,
+        groups_not_published: 0,
         canceled: 1,
         canceled_share: 1,
         by_status: [{ status: 'Job canceled', announcements: 1 }],
@@ -83,6 +85,7 @@ describe('the years', () => {
         year: 2025,
         announcements: 0,
         open_to_public: 0,
+        groups_not_published: 0,
         canceled: 0,
         by_status: [],
         pay_plans: [],
@@ -92,11 +95,28 @@ describe('the years', () => {
         partial: true,
         announcements: 1,
         open_to_public: 1,
+        groups_not_published: 0,
         canceled: 0,
         canceled_share: 0,
         by_status: [{ status: 'not published', announcements: 1 }],
         pay_plans: [{ pay_plan: 'WG', announcements: 1 }],
       },
+    ]);
+  });
+
+  it('distinguishes restricted announcements from those with no hiring paths published', () => {
+    const { by_year } = summarize(
+      [
+        opened('2018-04-17', { hiringpaths: null }),
+        opened('2018-04-18', { ...openTo('Veterans') }),
+        opened('2018-04-19', { ...openTo('The public') }),
+        opened('2018-04-20', { ...openTo('The public', 'Veterans') }),
+      ],
+      { from: '2018-01-01', to: '2018-12-31' },
+    );
+
+    expect(by_year).toMatchObject([
+      { year: 2018, announcements: 4, open_to_public: 2, groups_not_published: 1 },
     ]);
   });
 

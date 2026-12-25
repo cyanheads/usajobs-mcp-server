@@ -25,6 +25,8 @@ export interface YearCounts {
   canceled: number;
   /** Absent for a year without announcements. */
   canceled_share?: number;
+  /** Announcements published without any hiring path. */
+  groups_not_published: number;
   open_to_public: number;
   /** Whether some of the year is outside the window or was still to come. */
   partial?: true;
@@ -131,6 +133,7 @@ function countYear(rows: readonly Announcement[]): Omit<YearCounts, 'partial' | 
   return {
     announcements: rows.length,
     open_to_public: rows.filter(({ openTo }) => openTo.includes(PUBLIC_PATH)).length,
+    groups_not_published: rows.filter(({ openTo }) => openTo.length === 0).length,
     canceled,
     ...(rows.length > 0 && { canceled_share: Math.round((canceled / rows.length) * 1000) / 1000 }),
     by_status: rank(rows.map(({ status }) => status ?? NO_STATUS)).map(
