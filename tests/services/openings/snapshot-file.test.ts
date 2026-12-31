@@ -64,7 +64,7 @@ const readAnew = () => new SnapshotFile(directory).readNew(context);
 
 /** A copy on disk that is as it should be, for a test to spoil. */
 const goodCopy = (): Record<string, unknown> => ({
-  version: 3,
+  version: 4,
   as_of: NOW,
   count: 1,
   skipped: 0,
@@ -101,9 +101,14 @@ describe('the copy', () => {
     });
   });
 
-  it('is taken as version 0.1.1 wrote it, with what rows and filters have used since', async () => {
+  it('preserves explicit false flags across processes', async () => {
     const [row] = goodCopy().rows as [Record<string, unknown>];
-    const terms = { serviceType: 'Excepted', travel: '25% or less', supervisory: false };
+    const terms = {
+      serviceType: 'Excepted',
+      travel: '25% or less',
+      supervisory: false,
+      applyOnUsajobs: false,
+    };
     await writeFile(
       path,
       gzipSync(JSON.stringify({ ...goodCopy(), rows: [{ ...row, ...terms }] })),
@@ -169,8 +174,9 @@ describe('a copy that is not one', () => {
 
   it.each<[string, Record<string, unknown>, RegExp]>([
     ['an older version (1)', { version: 1 }, /^version: /],
-    ['the prior version (2)', { version: 2 }, /^version: /],
-    ['another version in another form', { version: 4, rows: 'elsewhere' }, /^version: /],
+    ['an older version (2)', { version: 2 }, /^version: /],
+    ['the prior version without application flags', { version: 3 }, /^version: /],
+    ['another version in another form', { version: 5, rows: 'elsewhere' }, /^version: /],
     ['no version', { version: undefined }, /^version: /],
     ['more rows than it counted', { count: 0 }, /^count: disagrees with the rows/],
     ['fewer rows than it counted', { count: 2 }, /^count: disagrees with the rows/],

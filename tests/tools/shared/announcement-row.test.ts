@@ -35,6 +35,7 @@ const FULL: AnyAnnouncementRow = {
   announcement_number: 'QX-27-0001-TT',
   title: 'Tide Table Clerk',
   url: JOB,
+  apply_on_usajobs: false,
   agency: 'Bureau of Imaginary Tides',
   agency_code: 'QXTB',
   department: 'Department of Invented Affairs',
@@ -76,6 +77,7 @@ describe('a row', () => {
       announcement_number: 'QX-27-0001-TT',
       title: 'Tide Table Clerk',
       url: JOB,
+      apply_on_usajobs: true,
       agency: 'Bureau of Imaginary Tides',
       agency_code: 'QXTB',
       department: 'Department of Invented Affairs',
@@ -237,6 +239,7 @@ describe('the Markdown of a row', () => {
           'Closing type': 'Applicant Cut-Off',
           Status: 'Accepting applications',
           'Open now': 'yes',
+          'USAJOBS application enabled': 'no',
         },
       ],
     });

@@ -33,7 +33,13 @@ export const announcementRowSchema = z.object({
     .optional()
     .describe("The agency's own number. Several announcements can share one."),
   title: z.string().describe('Job title.'),
-  url: z.string().describe('The announcement on USAJOBS, where applications are made.'),
+  url: z.string().describe('The announcement page on USAJOBS.'),
+  apply_on_usajobs: z
+    .boolean()
+    .optional()
+    .describe(
+      'Whether USAJOBS marks online applications as enabled. Follow the agency’s application instructions if they differ.',
+    ),
   agency: z.string().describe('The hiring agency, or its department when no agency is named.'),
   agency_code: z.string().optional().describe('Code of the agency.'),
   department: z.string().describe('The department or independent agency it belongs to.'),
@@ -164,6 +170,7 @@ export function toAnnouncementRow(
     announcement_number: announcement.announcementNumber,
     title: announcement.title,
     url: announcementUrl(announcement),
+    apply_on_usajobs: announcement.applyOnUsajobs,
     agency: hiringAgency(announcement, names),
     agency_code: announcement.agencyCode,
     department: announcement.departmentName,
@@ -244,6 +251,7 @@ export function renderAnnouncementRow(row: AnyAnnouncementRow): string {
       Closes: row.closes,
       'Closing type': row.closing_type,
       Status: row.status,
+      'USAJOBS application enabled': yesNo(row.apply_on_usajobs),
       'Open now': yesNo(row.open_now),
     }),
   ]

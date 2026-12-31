@@ -12,8 +12,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { getAnnouncementTool } from '@/mcp-server/tools/definitions/get-announcement.tool.js';
 import { useAnnouncementTexts } from '../helpers/announcement-texts.js';
 import { location, openTo } from '../helpers/announcements.js';
-import { resultOf } from '../helpers/clock.js';
-import { SECOND } from '../helpers/openings.js';
+import { HOUR, SECOND } from '../helpers/openings.js';
 import { useServices } from '../helpers/services.js';
 import { dataOf, errorIn, leavesOf, plainText } from '../helpers/tool-result.js';
 import { apologyPage, json } from '../helpers/upstream.js';
@@ -40,10 +39,12 @@ type Result = Awaited<ReturnType<typeof runToolContract>>;
 /** The arguments as a client sends them, whatever their form. */
 type Arguments = Record<string, unknown>;
 
-function call(input: Arguments): Promise<Result> {
-  return resultOf(
+async function call(input: Arguments): Promise<Result> {
+  const result = await services.settle(
     runToolContract(getAnnouncementTool, input as z.input<typeof getAnnouncementTool.input>),
   );
+  if (result.status === 'rejected') throw result.reason;
+  return result.value;
 }
 const get = async (input: Arguments) => dataOf<Data>(await call(input));
 const failed = async (input: Arguments) => errorIn(await call(input));
@@ -896,6 +897,113 @@ describe('who may apply', () => {
       ],
     });
     expect(row?.open_to).toEqual(['vet', 'fed-internal-search', 'custom', 'Star gazers']);
+  });
+});
+
+describe('possible postings of the same job', () => {
+  const counterpart = announcement({
+    usajobsControlNumber: 900000002,
+    positionTitle: 'Tide-Table CLERK',
+    ...openTo('Veterans'),
+  });
+
+  it('uses the listing without fetching it and renders every candidate on both surfaces', async () => {
+    await services.hold([
+      announcement(),
+      counterpart,
+      { ...counterpart, usajobsControlNumber: 900000003, ...openTo('Military spouses') },
+    ]);
+    publish(null);
+    const before = archive.requests.length;
+    const result = await call({ id: ID });
+    expect(archive.requests).toHaveLength(before + 1);
+    const postings = dataOf<Data>(result).other_postings;
+    expect(postings).toEqual([
+      {
+        control_number: '900000002',
+        url: 'https://www.usajobs.gov/job/900000002',
+        open_to: ['vet'],
+        opens: '2026-12-14',
+        closes: '2027-01-08',
+      },
+      {
+        control_number: '900000003',
+        url: 'https://www.usajobs.gov/job/900000003',
+        open_to: ['mspouse'],
+        opens: '2026-12-14',
+        closes: '2027-01-08',
+      },
+    ]);
+    const text = plainText(result);
+    expect(text).toContain('Possible');
+    for (const [, value] of leavesOf(postings)) expect(text).toContain(String(value));
+  });
+
+  it('does not start a listing read on a cold call', async () => {
+    publish(null);
+    expect((await get({ id: ID })).other_postings).toBeUndefined();
+    expect(archive.requests).toHaveLength(1);
+  });
+
+  it('omits matches for a closed job even with a warm listing', async () => {
+    await services.hold([counterpart]);
+    publish(null, { positionOpeningStatus: 'Job canceled' });
+    expect((await get({ id: ID })).other_postings).toBeUndefined();
+  });
+
+  it('ignores an expired listing without refreshing it', async () => {
+    await services.hold([counterpart]);
+    const before = archive.requests.length;
+    vi.setSystemTime(Date.now() + 36 * HOUR);
+    publish(null);
+    expect((await get({ id: ID })).other_postings).toBeUndefined();
+    expect(archive.requests).toHaveLength(before + 1);
+  });
+
+  it.each<Partial<AnnouncementRecord>>([
+    { usajobsControlNumber: NUMBER },
+    { ...openTo('Veterans', 'The public') },
+    { hiringAgencyCode: 'QXHB' },
+    { hiringSubelementName: 'Another office' },
+    { payScale: 'WG' },
+    { minimumGrade: '07' },
+    { maximumGrade: '12' },
+    { workSchedule: 'Intermittent' },
+    { appointmentType: 'Temporary' },
+    { positionTitle: 'Senior Tide Table Clerk' },
+    { positionlocations: [location('Astoria', 'New York')] },
+    { hiringpaths: [] },
+    { positionOpeningStatus: 'Job canceled' },
+  ])('omits a posting with %o', async (change) => {
+    await services.hold([{ ...counterpart, ...change }]);
+    publish(null);
+    expect((await get({ id: ID })).other_postings).toBeUndefined();
+  });
+});
+
+describe('applying through USAJOBS', () => {
+  it.each(['', null, '?', undefined])('leaves %s unknown', async (disableAppyOnline) => {
+    publish(null, { disableAppyOnline });
+    const result = await call({ id: ID });
+    expect(dataOf<Data>(result).announcement?.apply_on_usajobs).toBeUndefined();
+    expect(plainText(result)).not.toContain('USAJOBS application enabled');
+  });
+
+  it('reports the flag even when the application section was not requested', async () => {
+    publish(FULL_TEXT, { disableAppyOnline: 'Y' });
+    const result = await call({ id: ID, sections: ['summary'] });
+    const data = dataOf<Data>(result);
+    expect(data.announcement?.apply_on_usajobs).toBe(false);
+    expect(data.notice).toContain('how_to_apply');
+    expect(data.text?.how_to_apply).toBeUndefined();
+    expect(plainText(result)).toContain('USAJOBS application enabled: no');
+  });
+
+  it('reports a disabled flag on a closed job without suggesting an application', async () => {
+    publish(null, { disableAppyOnline: 'Y', positionCloseDate: '2026-12-19' });
+    const data = await get({ id: ID });
+    expect(data.announcement?.apply_on_usajobs).toBe(false);
+    expect(data.notice ?? '').not.toContain('how_to_apply');
   });
 });
 

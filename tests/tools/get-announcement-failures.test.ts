@@ -46,8 +46,9 @@ const UNREADABLE_HINT =
 /** A call from start to end, and how many milliseconds it took. */
 async function call(id: string) {
   const askedAt = Date.now();
-  const result = await resultOf(runToolContract(getAnnouncementTool, { id }));
-  return { result, took: Date.now() - askedAt };
+  const settled = await services.settle(runToolContract(getAnnouncementTool, { id }));
+  if (settled.status === 'rejected') throw settled.reason;
+  return { result: settled.value, took: Date.now() - askedAt };
 }
 
 /** One announcement and its text, which take a second each. */

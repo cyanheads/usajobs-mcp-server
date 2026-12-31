@@ -97,6 +97,13 @@ const announcements = defineTable<AnnouncementEntry>(
       value: ({ row }) => announcementUrl(row),
     },
     {
+      name: 'apply_on_usajobs',
+      type: 'BOOLEAN',
+      description:
+        'Whether USAJOBS marks online applications as enabled. The agency’s instructions can differ.',
+      value: ({ row }) => row.applyOnUsajobs,
+    },
+    {
       name: 'agency',
       type: 'VARCHAR',
       description: 'The hiring agency, or its department when no agency is named.',

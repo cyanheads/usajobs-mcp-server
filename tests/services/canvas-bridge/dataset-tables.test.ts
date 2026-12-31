@@ -26,6 +26,7 @@ describe('the announcements table', () => {
       {
         control_number: '900000001',
         announcement_number: 'QX-27-0001-TT',
+        apply_on_usajobs: true,
         title: 'Tide Table Clerk',
         url: 'https://www.usajobs.gov/job/900000001',
         agency: 'Bureau of Imaginary Tides',
@@ -86,7 +87,13 @@ describe('the announcements table', () => {
       retrieved_at: '2026-12-22 16:58:30',
     });
     expect(row.open_to_public).toBeNull();
-    expect(Object.keys(row)).toHaveLength(38);
+    expect(row.apply_on_usajobs).toBeNull();
+    expect(Object.keys(row)).toHaveLength(39);
+  });
+
+  it('keeps a disabled application distinct from an unknown flag', async () => {
+    const rows = await stagedRows([{ disableAppyOnline: 'Y' }, { disableAppyOnline: '?' }]);
+    expect(rows.map((row) => row.apply_on_usajobs)).toEqual([false, null]);
   });
 
   it.each([

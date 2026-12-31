@@ -44,7 +44,7 @@ it('says the same on both surfaces', async () => {
       'USAJOBS (https://www.usajobs.gov), US Office of Personnel Management. Unofficial service, not endorsed by OPM.',
   });
   expect(data.tables.map((table) => [table.name, table.row_count, table.columns.length])).toEqual([
-    [`${name}_announcements`, 2, 38],
+    [`${name}_announcements`, 2, 39],
     [`${name}_locations`, 2, 4],
     [`${name}_paths`, 2, 3],
     [`${name}_series`, 2, 3],

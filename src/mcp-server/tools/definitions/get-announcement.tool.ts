@@ -7,7 +7,11 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline, markdownLink } from '@cyanheads/mcp-ts-core/utils';
-import { type Announcement, isOpenOn } from '../../../services/announcements/announcement.js';
+import {
+  type Announcement,
+  announcementUrl,
+  isOpenOn,
+} from '../../../services/announcements/announcement.js';
 import {
   findAnnouncement,
   parseAnnouncementId,
@@ -19,6 +23,8 @@ import {
   TEXT_SECTIONS,
   type TextSection,
 } from '../../../services/announcements/announcement-text.js';
+import { getOpeningsSnapshot } from '../../../services/openings/openings-snapshot.js';
+import { otherPostings } from '../../../services/openings/other-postings.js';
 import { getCodeLists } from '../../../services/reference/code-lists.js';
 import { findHiringPath } from '../../../services/reference/hiring-paths.js';
 import { Deadline } from '../../../services/usajobs/deadline.js';
@@ -141,6 +147,22 @@ const outputSchema = z.object({
     .describe('The announcement, with every location.')
     .optional(),
   eligibility: eligibilitySchema.optional(),
+  other_postings: z
+    .array(
+      announcementRowSchema
+        .pick({
+          control_number: true,
+          url: true,
+          open_to: true,
+          opens: true,
+          closes: true,
+        })
+        .describe('One possible counterpart.'),
+    )
+    .optional()
+    .describe(
+      'Open postings for different groups that look like the same job. Inferred from the saved listing. Omitted when no listing or match is available.',
+    ),
   text: textSchema.optional(),
   text_status: z
     .enum(['complete', 'none_published', 'unavailable'])
@@ -238,9 +260,24 @@ export const getAnnouncementTool = tool('usajobs_get_announcement', {
     }
 
     const { announcement, text: outcome } = lookup;
+    const today = todayEastern();
+    const openNow = isOpenOn(announcement, today);
+    const listing = openNow ? await getOpeningsSnapshot().peek() : undefined;
+    ctx.signal.throwIfAborted();
+    const alternatives = listing && otherPostings(announcement, listing, today);
+    if (listing && alternatives?.length) {
+      notices.push(
+        `Possible matches for other groups come from the listing as of ${listing.asOf}. Check each posting separately.`,
+      );
+    }
     const row = toAnnouncementRow(announcement, names, { allLocations: true });
     const wanted = TEXT_SECTIONS.filter((section) => sections.includes(section));
     const { blank, text } = readSections(outcome, wanted);
+    if (openNow && row.apply_on_usajobs === false) {
+      notices.push(
+        'USAJOBS marks online applications as disabled. Check how_to_apply or the announcement page for the agency’s instructions.',
+      );
+    }
     if (text) {
       notices.push(`Text converted from the agency's HTML; the official version is at ${row.url}.`);
     }
@@ -260,10 +297,19 @@ export const getAnnouncementTool = tool('usajobs_get_announcement', {
       found: true,
       announcement: {
         ...row,
-        open_now: isOpenOn(announcement, todayEastern()),
+        open_now: openNow,
         expire_date: announcement.expireDate,
       },
       eligibility: toEligibility(announcement, outcome),
+      ...(alternatives?.length && {
+        other_postings: alternatives.map((other) => ({
+          control_number: other.controlNumber,
+          url: announcementUrl(other),
+          open_to: other.openTo,
+          opens: other.opens,
+          closes: other.closes,
+        })),
+      }),
       text,
       text_status: outcome.status,
     };
@@ -314,6 +360,14 @@ function render(output: Output): string {
     parts.push([renderAnnouncementRow(row), rest].filter((line) => line !== undefined).join('\n'));
   }
   if (eligibility) parts.push(...renderEligibility(eligibility));
+  if (output.other_postings) {
+    parts.push('#### Possible postings for other groups');
+    for (const posting of output.other_postings) {
+      parts.push(
+        `${markdownLink(posting.control_number, posting.url)}\n${renderFacts({ 'Open to': posting.open_to.join('; '), Opens: posting.opens, Closes: posting.closes })}`,
+      );
+    }
+  }
   for (const section of TEXT_SECTIONS) {
     const markdown = text?.[section];
     if (markdown !== undefined) {

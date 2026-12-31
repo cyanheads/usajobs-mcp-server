@@ -18,7 +18,6 @@ export type CodeRecord = z.input<typeof rawCodeSchema>;
 /** Some of the fields that come with every record and are never read. */
 const UNREAD_FIELDS = {
   agencyLevel: 2,
-  disableAppyOnline: 'N',
   vendor: 'Invented Staffing',
   whoMayApply: null,
   teleworkEligible: 'N',
@@ -49,6 +48,7 @@ export function announcement(overrides: Partial<AnnouncementRecord> = {}): Annou
     announcementNumber: 'QX-27-0001-TT',
     announcementClosingTypeDescription: 'Closing Date',
     appointmentType: 'Permanent',
+    disableAppyOnline: 'N',
     hiringAgencyCode: 'QXTB',
     hiringAgencyName: 'Bureau of Imaginary Tides',
     hiringSubelementName: 'Harbor Desk',

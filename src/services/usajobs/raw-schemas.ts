@@ -26,6 +26,8 @@ export const rawAnnouncementSchema = z.object({
   announcementNumber: text,
   announcementClosingTypeDescription: text,
   appointmentType: text,
+  // USAJOBS spells it "Appy". An unfamiliar flag need not cost the whole record.
+  disableAppyOnline: z.unknown().optional(),
   hiringAgencyCode: text,
   hiringAgencyName: text,
   hiringSubelementName: text,

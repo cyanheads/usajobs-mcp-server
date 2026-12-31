@@ -34,6 +34,7 @@ describe('a record', () => {
     expect(toAnnouncement(announcement())).toEqual({
       controlNumber: '900000001',
       announcementNumber: 'QX-27-0001-TT',
+      applyOnUsajobs: true,
       title: 'Tide Table Clerk',
       agencyName: 'Bureau of Imaginary Tides',
       agencyCode: 'QXTB',

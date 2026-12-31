@@ -28,6 +28,7 @@ export type Place = z.infer<typeof placeSchema>;
 export const storedAnnouncementSchema = z.object({
   controlNumber: z.string(),
   announcementNumber: text,
+  applyOnUsajobs: z.boolean().optional(),
   title: z.string(),
   agencyName: text,
   /** Two to four characters. About 1% of records have a phrase in its place, or a department's code. */
@@ -75,8 +76,8 @@ export type StoredAnnouncement = z.infer<typeof storedAnnouncementSchema>;
 export interface Announcement extends StoredAnnouncement {
   /**
    * The words of the title, agency, department, and organization as published, each once,
-   * separated by spaces. Split it for `matchesEveryWord`. Names and acronyms that only the code
-   * lists have are not in it.
+   * separated by spaces. A title prefilter only: the original fields retain the neighbors
+   * needed to match compounds. Names and acronyms from code lists are absent.
    */
   readonly searchText: string;
 }
@@ -97,6 +98,7 @@ export function normalizeAnnouncement(raw: RawAnnouncement): Announcement {
   return withSearchText({
     controlNumber: raw.usajobsControlNumber,
     announcementNumber: published(raw.announcementNumber),
+    applyOnUsajobs: toFlag(raw.disableAppyOnline, 'N'),
     title: tidy(raw.positionTitle),
     // A phrase in place of the code is repeated as the name, and names no agency.
     agencyName: agencyCode === undefined || hasCode ? published(raw.hiringAgencyName) : undefined,
@@ -212,10 +214,8 @@ function toGrade(value: string | null | undefined): string | undefined {
   return published(value)?.replace(/^0+/, '') || undefined;
 }
 
-function toFlag(value: string | null | undefined): boolean | undefined {
-  if (value === 'Y') return true;
-  if (value === 'N') return false;
-  return;
+function toFlag(value: unknown, yes: 'Y' | 'N' = 'Y'): boolean | undefined {
+  return value === 'Y' || value === 'N' ? value === yes : undefined;
 }
 
 /** `001` is one opening, and `MANY`, `Many`, and `many` are the same answer. */
