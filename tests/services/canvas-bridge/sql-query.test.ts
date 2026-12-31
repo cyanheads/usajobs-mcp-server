@@ -217,8 +217,9 @@ describe('with the memory it needs', () => {
         /Referenced column "titel" not found in FROM clause!\nCandidate bindings: "title".*"$/,
       );
       expect(await messageOf('SELECT FROM WHERE')).toMatch(/syntax error at or near "WHERE"$/);
-      // The functions come in any order.
-      expect(await messageOf("SELECT sum('a')")).toMatch(/Candidate functions:(\n\tsum.+)+$/);
+      expect(await messageOf("SELECT sum('a')")).toMatch(
+        /"sum\(STRING_LITERAL\)"\. In order to select one, please add explicit type casts\.$/,
+      );
     });
 
     it.each(['LINE 1: x', 'a\n\nLINE 1: x\n  ^', '\nLINE 1: x\n ^^'])(

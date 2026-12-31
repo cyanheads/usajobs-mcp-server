@@ -54,7 +54,7 @@ export function toSqlError(error: unknown, sql: string): unknown {
   if (reason === 'missing_table' || reason === 'canvas_not_found') {
     return datasetNotFound(error.data?.tableName, error);
   }
-  if (error.message.startsWith('Out of Memory Error')) {
+  if (reason === DUCKDB_ERROR_REASONS.queryOutOfMemory) {
     return queryTooHeavy('The query ran out of memory.', error);
   }
   const rejection = REJECTIONS.get(reason);

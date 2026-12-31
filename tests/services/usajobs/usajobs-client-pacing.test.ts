@@ -217,11 +217,11 @@ describe('the cooldown', () => {
     ]);
   });
 
-  it('lasts as long as Retry-After asks, for every request', async () => {
+  it.each([429, 503])('honors Retry-After on HTTP %i for every request', async (status) => {
     upstream.answer(
       ARCHIVE,
       sent('0001'),
-      delayed(100, apologyPage(503, { 'retry-after': '12' })),
+      delayed(100, apologyPage(status, { 'retry-after': '12' })),
       noMatches,
     );
     upstream.answer(ARCHIVE, sent('0002'), noMatches);
@@ -320,12 +320,12 @@ describe('retries', () => {
   });
 
   describe('Retry-After', () => {
-    it('is honoured as a date', async () => {
+    it.each([429, 503])('is honoured as a date on HTTP %i', async (status) => {
       const retryAfter = 'Mon, 21 Dec 2026 15:00:12 GMT';
       upstream.answer(
         ARCHIVE,
         sent('0001'),
-        apologyPage(503, { 'retry-after': retryAfter }),
+        apologyPage(status, { 'retry-after': retryAfter }),
         noMatches,
       );
 

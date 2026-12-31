@@ -4,7 +4,7 @@
  * @module tests/services/announcements/html-to-markdown.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { htmlToMarkdown, toLinkTarget } from '@/services/announcements/html-to-markdown.js';
 
@@ -474,8 +474,8 @@ describe('any markup', () => {
     { maxLength: 40 },
   );
 
-  it('never becomes raw HTML or an odd character', () => {
-    fc.assert(
+  it('never becomes raw HTML or an odd character', async () => {
+    await fc.assert(
       fc.property(markup, (parts) => {
         const markdown = htmlToMarkdown(parts.join(''));
         expect(markdown).not.toMatch(RAW_HTML);
@@ -485,8 +485,8 @@ describe('any markup', () => {
     );
   });
 
-  it('keeps every word whole, once', () => {
-    fc.assert(
+  it('keeps every word whole, once', async () => {
+    await fc.assert(
       fc.property(markup, (parts) => {
         // A comment that is never closed hides the words behind it, as it should.
         const open = parts.filter((part) => part !== '<!--' && part !== '-->');

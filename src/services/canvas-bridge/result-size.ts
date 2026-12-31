@@ -12,7 +12,7 @@ import {
   quoteIdentifier,
 } from '@cyanheads/mcp-ts-core/canvas';
 import { McpError } from '@cyanheads/mcp-ts-core/errors';
-import { resultTooLarge, sqlNotAllowed } from './sql-errors.js';
+import { nameNotAllowed, resultTooLarge, sqlNotAllowed } from './sql-errors.js';
 import { quoteText } from './sql-text.js';
 
 /** The most a result may hold. A thousand rows of every announcement column come to about 1 MB. */
@@ -100,7 +100,26 @@ export async function readRows(
   }
   // A character can take six bytes as JSON, which the engine has no cheap way to count.
   if (Buffer.byteLength(JSON.stringify(result.rows)) > MAX_BYTES) throw tooLarge();
-  return result;
+  return { ...result, columns: rowKeys(columns, result.rows[0]) };
+}
+
+/**
+ * The canvas has already numbered repeated names, so a generated key and a literal alias
+ * can look identical. Start with the aliases from DESCRIBE to identify the lost key.
+ *
+ * @throws {McpError} `invalid_sql` if any column's value would be missing from the rows.
+ */
+function rowKeys(columns: Type[], first: QueryResult['rows'][number] | undefined): string[] {
+  const seen = new Map<string, number>();
+  const assigned = new Set<string>();
+  return columns.map(({ alias }) => {
+    const repeats = seen.get(alias) ?? 0;
+    seen.set(alias, repeats + 1);
+    const key = repeats === 0 ? alias : `${alias}:${repeats}`;
+    if (first && (!Object.hasOwn(first, key) || assigned.has(key))) throw nameNotAllowed(key);
+    assigned.add(key);
+    return key;
+  });
 }
 
 function tooLarge(cause?: unknown): McpError {

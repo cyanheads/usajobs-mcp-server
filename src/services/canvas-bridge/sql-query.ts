@@ -8,7 +8,7 @@ import { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createPacer } from '@cyanheads/mcp-ts-core/utils';
 import { Deadline } from '../usajobs/deadline.js';
 import { readRows } from './result-size.js';
-import { nameNotAllowed, queryTooHeavy, sqlBusy, toSqlError } from './sql-errors.js';
+import { queryTooHeavy, sqlBusy, toSqlError } from './sql-errors.js';
 import { checkStatement } from './sql-guard.js';
 
 /** The most rows a query can ask for. */
@@ -62,7 +62,7 @@ export class SqlRunner {
         }),
       );
       return {
-        columns: toRowKeys(result),
+        columns: result.columns,
         rows: result.rows,
         truncated: result.truncated ?? false,
       };
@@ -103,23 +103,4 @@ async function runInterruptibly(
 
 function outOfTime(cause: unknown): McpError {
   return queryTooHeavy(`The query was stopped after ${RUN_BUDGET_MS / 1000} seconds.`, cause);
-}
-
-/**
- * The key of each column in the rows. The engine calls the second `title` `title:1`.
- *
- * @throws {McpError} `invalid_sql` when a column has no key of its own, because its values are
- * then missing from the rows.
- */
-function toRowKeys({ columns, rows: [first] }: QueryResult): string[] {
-  const seen = new Map<string, number>();
-  const keys = columns.map((column) => {
-    const repeats = seen.get(column) ?? 0;
-    seen.set(column, repeats + 1);
-    return repeats === 0 ? column : `${column}:${repeats}`;
-  });
-  const lost =
-    first && keys.find((key, index) => !Object.hasOwn(first, key) || keys.indexOf(key) < index);
-  if (lost === undefined) return keys;
-  throw nameNotAllowed(lost);
 }

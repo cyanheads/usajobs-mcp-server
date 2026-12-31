@@ -96,10 +96,10 @@ export type AnnouncementSelector =
   | Required<Pick<AnnouncementQuery, 'announcementNumber'>>;
 
 /** One page of announcements, in control-number order. */
-export interface AnnouncementPage {
+export interface AnnouncementPage<Row = RawAnnouncement> {
   /** The page after this one, already checked to be on USAJOBS. Absent on the last page. */
   next?: URL;
-  rows: RawAnnouncement[];
+  rows: Row[];
   /** Records left out of `rows` because they could not be read. */
   skipped: number;
   /** Every match, on a first page only: USAJOBS counts down from there. */
@@ -139,13 +139,30 @@ export class UsajobsClient {
 
   /** Reads the first page of a query, or the page a previous one named as `next`. */
   fetchPage(request: AnnouncementQuery | URL, options: RequestOptions): Promise<AnnouncementPage> {
+    return this.#page(ARCHIVE_PATH, rawAnnouncementSchema, request, options);
+  }
+
+  /** Follows the text archive's own continuation links, independently of the listing. */
+  fetchTextPage(
+    request: AnnouncementQuery | URL,
+    options: RequestOptions,
+  ): Promise<AnnouncementPage<RawAnnouncementText>> {
+    return this.#page(TEXT_PATH, rawAnnouncementTextSchema, request, options);
+  }
+
+  #page<S extends z.ZodType>(
+    path: string,
+    schema: S,
+    request: AnnouncementQuery | URL,
+    options: RequestOptions,
+  ): Promise<AnnouncementPage<z.infer<S>>> {
     const isFirst = !(request instanceof URL);
-    const url = isFirst ? archiveUrl(ARCHIVE_PATH, request) : request;
+    const url = isFirst ? archiveUrl(path, request) : request;
     return this.#request(url, options, (body) => {
       if (body === undefined) return { rows: [], skipped: 0, ...(isFirst && { total: 0 }) };
       const { data, paging } = parseShape(pageEnvelopeSchema, body);
-      const { rows, skipped } = parseRows(rawAnnouncementSchema, data, options.context);
-      const next = paging?.next ? followable(paging.next) : undefined;
+      const { rows, skipped } = parseRows(schema, data, options.context);
+      const next = paging?.next ? followable(paging.next, path) : undefined;
       return {
         rows,
         skipped,
@@ -156,19 +173,11 @@ export class UsajobsClient {
   }
 
   /** Reads the text of the announcements a number covers. Empty when USAJOBS has none. */
-  fetchText(
+  async fetchText(
     selector: AnnouncementSelector,
     options: RequestOptions,
   ): Promise<RawAnnouncementText[]> {
-    return this.#request(archiveUrl(TEXT_PATH, selector), options, (body) =>
-      body === undefined
-        ? []
-        : parseRows(
-            rawAnnouncementTextSchema,
-            parseShape(pageEnvelopeSchema, body).data,
-            options.context,
-          ).rows,
-    );
+    return (await this.fetchTextPage(selector, options)).rows;
   }
 
   /** Reads one code list whole, in the order USAJOBS gives it. */
@@ -266,9 +275,14 @@ function archiveUrl(path: string, query: AnnouncementQuery): URL {
 }
 
 /** Resolves a `next` link, refusing one that leads anywhere but the archive. */
-function followable(next: string): URL {
+function followable(next: string, path: string): URL {
   const url = URL.parse(next, ORIGIN);
-  if (url?.origin !== ORIGIN || url.pathname.toLowerCase() !== ARCHIVE_PATH.toLowerCase()) {
+  if (
+    url?.origin !== ORIGIN ||
+    url.pathname.toLowerCase() !== path.toLowerCase() ||
+    url.username ||
+    url.password
+  ) {
     throw unreadable('USAJOBS named a next page outside its announcement archive');
   }
   return url;
@@ -292,10 +306,9 @@ function classify(error: unknown): unknown {
   }
   const message = `USAJOBS answered with HTTP ${status}`;
   if (status === 503 || status === 429) {
-    const seconds = retryAfterSeconds(retryAfter);
     const failure: UpstreamFailure = {
       status,
-      ...(seconds !== undefined && { retryAfter: seconds }),
+      ...(typeof retryAfter === 'number' && { retryAfter }),
     };
     return rateLimited(message, upstreamFailureData(failure), { cause: error });
   }
@@ -328,14 +341,6 @@ function settle(error: unknown, deadline: Deadline): unknown {
 
 function isHint(recovery: unknown): recovery is { hint: string } {
   return typeof recovery === 'object' && recovery !== null && 'hint' in recovery;
-}
-
-/** Reads a `Retry-After` header, either form, as whole seconds from now. */
-function retryAfterSeconds(header: unknown): number | undefined {
-  if (typeof header !== 'string') return;
-  if (/^\d+$/.test(header.trim())) return Number(header);
-  const at = Date.parse(header);
-  return Number.isNaN(at) ? undefined : Math.max(0, Math.ceil((at - Date.now()) / 1000));
 }
 
 function parseJson(body: string): unknown {

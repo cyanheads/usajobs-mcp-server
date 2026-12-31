@@ -6,7 +6,7 @@
  */
 
 import { requestContextService } from '@cyanheads/mcp-ts-core/utils';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import {
   findAnnouncement,
@@ -222,10 +222,10 @@ describe('parseAnnouncementId', () => {
     });
   });
 
-  it('gives numbers that can be sent, whatever it is given', () => {
+  it('gives numbers that can be sent, whatever it is given', async () => {
     const signs = [...'09aZ_+-()/.#&@:%?\\,;\n \u2011\u2013\u00a0\u2009'];
     const parts = [NUMBER, 'https://', 'www.', 'usajobs.gov', '/job/', 'evil.example', '\ud800'];
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(fc.oneof(fc.constantFrom(...signs, ...parts), fc.string({ unit: 'binary' })), {
           maxLength: 12,
