@@ -129,6 +129,19 @@ export function cleanPlainHtml(text: string): string {
   return renderPlainTokens(scanPlainHtml(text));
 }
 
+/** Text visible to a reader, without link targets, Markdown punctuation or added headings. */
+export function visibleField(field: RawField): string {
+  const text = published(field);
+  if (!text) return '';
+  return joinBlanks(
+    scanPlainHtml(text)
+      .map((token) =>
+        token.kind === 'text' ? token.text : token.kind === 'link' ? token.label : ' ',
+      )
+      .join(''),
+  ).trim();
+}
+
 /** The text of a field, or `undefined` when there is nothing to see in it. */
 function published(field: RawField): string | undefined {
   // Repaired first, because half of a misread character can look like a blank.

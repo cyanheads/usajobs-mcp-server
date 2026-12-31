@@ -9,10 +9,10 @@
  */
 
 import { rank } from '../announcements/rank.js';
-import { matchesEveryWord, toWords } from '../announcements/word-match.js';
+import { compileWords, fieldText, toWords } from '../announcements/word-match.js';
 import { isUmbrella } from '../windows/scope-pairs.js';
 import { type CodeEntry, type CodeList, findAgency } from './code-lists.js';
-import { type Names, withoutPrefix } from './name-index.js';
+import { departmentName, type Names, withoutPrefix } from './name-index.js';
 import { isGradeText, seriesByCode, seriesCodedIn } from './series-codes.js';
 import { US_STATES, type UsState } from './us-states.js';
 
@@ -87,8 +87,11 @@ function agenciesNamed(input: string, agencies: CodeList): readonly CodeEntry[] 
   const name = words.join(' ');
   return findHolders(
     agencies,
-    ({ acronyms, names, shortNames }) =>
-      acronyms.get(name) ?? names.get(name) ?? shortNames.get(withoutPrefix(name)),
+    ({ acronyms, names, shortNames, departmentAliases }) =>
+      acronyms.get(name) ??
+      names.get(name) ??
+      shortNames.get(withoutPrefix(name)) ??
+      departmentAliases.get(departmentName(name)),
   );
 }
 
@@ -226,15 +229,18 @@ export function resolveState(input: string): Resolution<UsState> {
   });
 }
 
-/** Active entries whose name or acronym contains every query word, in list order. */
+/** Active entries matching the words or an exact alternate name, in list order. */
 export function findByWords<T extends Searchable>(
   query: readonly string[],
   entries: readonly T[],
+  aliases?: readonly T[],
 ): T[] {
   if (query.length === 0) return [];
-  const wanted = [...new Set(query)];
+  const matches = compileWords(query);
   return entries.filter(
-    (entry) => entry.active !== false && matchesEveryWord(wanted, searchableWords(entry)),
+    (entry) =>
+      entry.active !== false &&
+      (aliases?.includes(entry) || matches(fieldText(entry.label, entry.acronym))),
   );
 }
 
@@ -255,10 +261,6 @@ interface Searchable {
   readonly active?: boolean;
   readonly code: string;
   readonly label: string;
-}
-
-function searchableWords({ acronym, label }: Searchable): string[] {
-  return toWords(acronym ? `${label} ${acronym}` : label);
 }
 
 /** Reads a code with its name behind it, `0343 Management and Program Analysis`, as printed here. */
@@ -293,14 +295,17 @@ function findClosest<T extends Searchable>(words: readonly string[], entries: re
   const code = words[0]?.toUpperCase();
   const coded = entries.filter((entry) => entry.code === code && entry.active !== false);
   // Each with its count, because a word that the input repeats weighs more.
-  const telling = rank(words.filter((word) => !FILLER_WORDS.has(word)));
+  const telling = rank(words.filter((word) => !FILLER_WORDS.has(word))).map(([word, uses]) => ({
+    matches: compileWords([word]),
+    uses,
+  }));
   let most = 1;
   let closest: T[] = [];
   for (const entry of entries) {
     if (entry.active === false) continue;
-    const text = searchableWords(entry);
+    const text = fieldText(entry.label, entry.acronym);
     const shared = telling.reduce(
-      (sum, [word, uses]) => (matchesEveryWord([word], text) ? sum + uses : sum),
+      (sum, { matches, uses }) => (matches(text) ? sum + uses : sum),
       0,
     );
     if (shared > most) {

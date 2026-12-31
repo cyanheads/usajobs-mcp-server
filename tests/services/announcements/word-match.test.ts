@@ -49,6 +49,27 @@ function matches(query: readonly string[], text: readonly string[]): boolean {
   return inWords;
 }
 
+describe('whole compounds and alternate spellings', () => {
+  it.each([
+    ['fire fighters', 'Firefighter', true],
+    ['firefighter', 'Fire Fighter', true],
+    ['lifeguard', 'Life Guard', true],
+    ['fork lift', 'Forklift', true],
+    ['attorney advisers', 'Attorney Advisor', true],
+    ['attorney advisor', 'Attorney Adviser', true],
+    ['air base guard', 'Airbase Baseguard', true],
+    ['air base guard', 'Airbase', false],
+    ['air base guard', 'Air Baseguard', true],
+    ['air base guard', 'Air Base Airbase Guard', true],
+    ['man age', 'Management', false],
+    ['air base', 'Airbases', false],
+    ['healthcare', 'Health & Psychology Careers', false],
+    ['it specialist', 'ITSpecialist', false],
+  ])('%s in %s', (query, text, expected) => {
+    expect(matchesEveryWord(toWords(query), toWords(text))).toBe(expected);
+  });
+});
+
 describe('matching words', () => {
   const text = ['cybersecurity', 'it', 'specialist', 'us'];
 

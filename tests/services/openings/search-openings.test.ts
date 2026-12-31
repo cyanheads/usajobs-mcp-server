@@ -60,6 +60,115 @@ const oregon = { positionlocations: [location('Astoria', 'Oregon')] };
 const georgia = { positionlocations: [location('Savannah', 'Georgia')] };
 const negotiable = { positionlocations: [location('Location Negotiable After Selection', null)] };
 
+describe('keyword interpretations', () => {
+  const nurses = {
+    a: { ...PUBLIC, ...inSeries('0610'), positionTitle: 'Nurse 0610' },
+    b: { ...PUBLIC, ...inSeries('0610'), positionTitle: 'Nurse Practitioner' },
+    c: { ...VETERANS, ...inSeries('0610'), positionTitle: 'IT Nurse' },
+  };
+
+  it('preserves paths and remaining terms when suggesting a listed series', () => {
+    expect(search(nurses, { keywords: '0610' }).notices).toEqual([
+      'With "0610" as series instead, 2 match.',
+    ]);
+    const hiring_paths = ['any'];
+    expect(search(nurses, { keywords: 'GS-0610', hiring_paths }).notices).toContain(
+      'With "0610" as series instead, 3 match.',
+    );
+    expect(search(nurses, { keywords: 'IT 0610', hiring_paths }).notices).toContain(
+      'With "0610" as series instead, 1 matches.',
+    );
+    for (const keywords of ['GS-0610-12', '1000', '2026', '4100', 'GS-13', 'remote', 'IT 0610']) {
+      expect(search(nurses, { keywords }).notices.join(' ')).not.toContain('as series');
+    }
+    expect(search(nurses, { keywords: '0610', series: ['0600'] }).notices).toEqual([]);
+    expect(search(nurses, { keywords: '0610' }, { names: NO_NAMES }).notices).toEqual([]);
+    expect(search({ a: nurses.a }, { keywords: '0610' }).notices).toEqual([]);
+  });
+
+  it('omits operator and series hints after page one', () => {
+    const records = {
+      a: { ...nurses.a, positionTitle: 'Nurse or Clinician 0610' },
+      b: { ...nurses.b, positionTitle: 'Nurse or Practitioner 0610' },
+      c: { ...nurses.b, positionTitle: 'Nurse or Instructor' },
+    };
+    const query = { keywords: 'nurse OR 0610' };
+    const first = search(records, query, { limit: 1 });
+    expect(first.notices.join(' ')).toContain('separate searches');
+    expect(first.notices).toContain('With "0610" as series instead, 3 match.');
+    expect(first.next).toBeDefined();
+    expect(search(records, query, { after: first.next }).notices).toEqual([]);
+  });
+
+  it('does not join across fields or invent neighbors when a word repeats', () => {
+    const records = {
+      a: { ...PUBLIC, positionTitle: 'Health', hiringAgencyName: 'Care' },
+      b: { ...PUBLIC, positionTitle: 'Team Health Team Care' },
+      c: { ...PUBLIC, positionTitle: 'Health Service Health Care' },
+      d: { ...PUBLIC, positionTitle: 'Health', ...inSeries('0610') },
+      e: { ...PUBLIC, positionTitle: 'Health - Care' },
+    };
+    expect(search(records, { keywords: 'healthcare' }).found).toBe('c');
+    expect(search(records, { keywords: 'healthnurse' }).found).toBe('');
+    expect(search(records, { keywords: 'informationtechnology' }).total).toBe(0);
+    expect(
+      search({ a: { ...PUBLIC, ...inSeries('2210') } }, { keywords: 'informationtechnology' })
+        .total,
+    ).toBe(1);
+  });
+
+  it('rechecks adjacency after removing a term', () => {
+    const jobs = { a: { ...PUBLIC, positionTitle: 'Firefighter' } };
+    expect(search(jobs, { keywords: 'fire zebra fighter' }).notices).toContain(
+      'Nothing matched. Without "zebra", 1 matches.',
+    );
+  });
+
+  it('uses effective terms for advice and gives the minus hint for quoted supervisory', () => {
+    expect(search(nurses, { keywords: 'nurse AND zebra' }).notices).toContain(
+      'Nothing matched. Without "zebra", 2 match.',
+    );
+    expect(search(nurses, { keywords: 'nurse AND -"supervisory"' }).notices.join(' ')).toContain(
+      'set supervisory to false',
+    );
+    expect(search(nurses, { keywords: 'nurse AND practitioner' }).found).toBe('b');
+  });
+
+  it('distinguishes literal titles from attempted operators', () => {
+    const records = {
+      a: { ...PUBLIC, positionTitle: 'Licensed Practical or Vocational Nurse' },
+      b: { ...PUBLIC, positionTitle: 'Nurse or Practitioner' },
+    };
+    for (const keywords of [
+      'OR nurse',
+      'nurse OR',
+      'Licensed Practical or Vocational Nurse',
+      'nurse or practitioner',
+      'NURSE OR PRACTITIONER',
+    ]) {
+      expect(search(records, { keywords }).notices).toEqual([]);
+    }
+    for (const keywords of ['nurse OR practitioner', 'nurse or surgeon']) {
+      expect(search(records, { keywords }).notices.join(' ')).toContain('separate searches');
+    }
+    for (const keywords of ['NOT nurse', 'nurse not supervisory']) {
+      expect(search(records, { keywords }).notices.join(' ')).toContain('NOT');
+    }
+  });
+
+  it('keeps literal title words, punctuation and unconnected prefixes', () => {
+    const records = {
+      a: { ...PUBLIC, positionTitle: 'Health & Psychology Careers' },
+      b: { ...PUBLIC, positionTitle: 'Health Care' },
+    };
+    for (const keywords of ['health & care', 'HEALTH AND CARE', 'health and care']) {
+      expect(search(records, { keywords }).found).toBe('a');
+    }
+    expect(search(records, { keywords: 'care health' }).found).toBe('ba');
+    expect(search(records, { keywords: 'healthcare' }).found).toBe('b');
+  });
+});
+
 describe('groups', () => {
   const tides = { hiringAgencyCode: 'QXTB' };
   // The numbers go up, so the matches come in reverse.

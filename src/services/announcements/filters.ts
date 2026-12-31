@@ -12,8 +12,9 @@ import { type AgencyScope, isUmbrella, toAgencyScope } from '../windows/scope-pa
 import { type Announcement, type Place, topAnnualPay } from './announcement.js';
 import { allOf, anyOf, type Outcome, passIf } from './filter-outcome.js';
 import { isAtLeast, orderGrades, planIn, toGrade } from './grades.js';
+import { keywordTerms } from './keyword-terms.js';
 import { buildPlaceTest, type PlaceQuery } from './place-filter.js';
-import { spaceWords, toWords, wordTest } from './word-match.js';
+import { compileWords, fieldText, toWords, type WordText } from './word-match.js';
 
 /** The plan grades are taken to be in when the caller names none. */
 export const DEFAULT_PAY_PLAN = 'GS';
@@ -127,6 +128,8 @@ export interface FilterQuery extends PlaceQuery {
    * ruled them out.
    */
   readonly pay_plan?: string | undefined;
+  /** Lowest grade the position must reach, at hire or through promotion. */
+  readonly promotion_min?: string | undefined;
   /** US dollars a year. */
   readonly salary_min?: number | undefined;
   /** Four-digit codes. One that ends in `00` is a group: `2200` is every series from 2201 to 2299. */
@@ -173,6 +176,8 @@ export const placeFilter: Filter = {
     return judge && (({ locations }) => anyOf(locations.length > 0 ? locations : [NOWHERE], judge));
   },
 };
+
+const GRADE_PARAMS = ['pay_plan', 'grade_min', 'grade_max', 'promotion_min'] as const;
 
 /** Every filter, the quickest first. */
 export const FILTERS: readonly Filter[] = [
@@ -253,7 +258,7 @@ export const FILTERS: readonly Filter[] = [
       wanted && buildLabelTest(wanted, ({ status }) => status ?? NO_STATUS),
   },
   {
-    params: ['pay_plan', 'grade_min', 'grade_max'],
+    params: GRADE_PARAMS,
     subject: 'grade',
     build: buildGradeTest,
   },
@@ -338,67 +343,85 @@ function buildLabelTest(
 }
 
 /** The pay plan the caller named, by itself or in front of a grade. Without one, grades are GS. */
-export function namedPlan({ grade_max, grade_min, pay_plan }: FilterQuery): string | undefined {
-  return pay_plan ?? planIn(grade_min) ?? planIn(grade_max);
+export function namedPlan({
+  grade_max,
+  grade_min,
+  promotion_min,
+  pay_plan,
+}: FilterQuery): string | undefined {
+  return pay_plan ?? planIn(grade_min) ?? planIn(grade_max) ?? planIn(promotion_min);
 }
 
 function buildGradeTest(query: FilterQuery): FilterTest | undefined {
-  const { grade_max: gradeMax, grade_min: gradeMin, pay_plan: planByItself } = query;
-  if (planByItself === undefined && gradeMin === undefined && gradeMax === undefined) return;
+  if (GRADE_PARAMS.every((param) => query[param] === undefined)) return;
+  const { grade_max, grade_min, promotion_min } = query;
   const chosenPlan = namedPlan(query);
   const plan = chosenPlan ?? DEFAULT_PAY_PLAN;
-  const [lowest, highest] = orderGrades(gradeMin, gradeMax, plan).map((one) => toGrade(one, plan));
+  const [lowest, highest] = orderGrades(grade_min, grade_max, plan).map((one) =>
+    toGrade(one, plan),
+  );
+  const target = toGrade(promotion_min, plan);
 
-  return ({ gradeMax, gradeMin, payPlan }) => {
+  return ({ gradeMax, gradeMin, payPlan, promotionPotential }) => {
     if (payPlan !== plan) {
       return chosenPlan === undefined || payPlan === undefined ? 'unknown' : 'fail';
     }
+    const top = toGrade(gradeMax, plan);
+    // Missing promotion information leaves the advertised hiring ceiling to decide.
+    let reach: Outcome = 'pass';
+    if (target) {
+      reach =
+        promotionPotential && !/^(?:none|na|no)$/i.test(promotionPotential)
+          ? anyOf([top, toGrade(promotionPotential, plan)], (grade) => isAtLeast(grade, target))
+          : isAtLeast(top, target);
+    }
     // The ranges overlap when each one's top reaches the other's bottom.
     return allOf(
-      lowest ? isAtLeast(toGrade(gradeMax, plan), lowest) : 'pass',
+      reach,
+      lowest ? isAtLeast(top, lowest) : 'pass',
       highest ? isAtLeast(highest, toGrade(gradeMin, plan)) : 'pass',
     );
   };
 }
 
 function buildKeywordTest(keywords: string, names: CodeNames): FilterTest | undefined {
-  const words = toWords(keywords);
+  const words = keywordTerms(keywords).terms.flatMap(({ words }) => words);
   if (words.length === 0) return;
-  const wordsOf = keywordMatcher(words, names);
-  return (announcement) => passIf(words.every(wordsOf(announcement)));
+  const matches = compileWords(words);
+  const textOf = keywordText(names);
+  return (row) => passIf(matches(textOf(row)));
 }
 
-/**
- * Tells of an announcement whether it has one of these words: in its title, or in the name or
- * acronym of its agency, department, organization, or series. The code lists supply what the
- * record doesn't publish.
- *
- * @param words - All that will be asked about.
- */
-export function keywordMatcher(
-  words: readonly string[],
-  names: CodeNames,
-): (announcement: Announcement) => (word: string) => boolean {
-  const tests = new Map(words.map((word) => [word, wordTest(word)]));
-  /** The words that a code's listed name has. */
-  const wordsIn = (nameOf: (code: string) => string | undefined) =>
-    memoize((code) => {
-      const name = spaceWords(toWords(nameOf(code) ?? '').join(' '));
-      return new Set(words.filter((word) => tests.get(word)?.(name)));
-    });
-  const inSeries = wordsIn((code) => names.series(code));
-  const inAcronym = wordsIn((code) => names.agencyAcronym(code));
-  const inAgency = wordsIn((code) => names.agency(code));
+// A row lives as long as its listing. Code-list names can change while that listing is held.
+const publishedText = new WeakMap<Announcement, WordText>();
 
-  return ({ agencyCode, agencyName, departmentCode, searchText, series }) => {
-    const text = spaceWords(searchText);
-    return (word) =>
-      tests.get(word)?.(text) === true ||
-      series.some((code) => inSeries(code).has(word)) ||
-      inAcronym(departmentCode).has(word) ||
-      (agencyCode !== undefined &&
-        (inAcronym(agencyCode).has(word) ||
-          (agencyName === undefined && inAgency(agencyCode).has(word))));
+/** Searchable fields, including only the code-list names available to this search. */
+export function keywordText(names: CodeNames): (announcement: Announcement) => WordText {
+  const named = (nameOf: (code: string) => string | undefined) =>
+    memoize((code) => fieldText(nameOf(code)));
+  const seriesName = named((code) => names.series(code));
+  const acronym = named((code) => names.agencyAcronym(code));
+  const agency = named((code) => names.agency(code));
+
+  return (row) => {
+    const { agencyCode, agencyName, departmentCode, series } = row;
+    let published = publishedText.get(row);
+    if (!published) {
+      published = fieldText(row.title, agencyName, row.departmentName, row.organization);
+      publishedText.set(row, published);
+    }
+    let { words, joined } = published;
+    const add = (text: WordText) => {
+      words += text.words;
+      joined += text.joined;
+    };
+    for (const code of series) add(seriesName(code));
+    add(acronym(departmentCode));
+    if (agencyCode !== undefined) {
+      add(acronym(agencyCode));
+      if (agencyName === undefined) add(agency(agencyCode));
+    }
+    return { words, joined };
   };
 }
 

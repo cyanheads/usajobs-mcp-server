@@ -46,6 +46,7 @@ export interface CodeInputs {
   readonly grade_max?: string | undefined;
   readonly grade_min?: string | undefined;
   readonly pay_plan?: string | undefined;
+  readonly promotion_min?: string | undefined;
   readonly series?: readonly string[] | undefined;
   readonly states?: readonly string[] | undefined;
 }
@@ -66,6 +67,7 @@ export interface FilterCodes {
   readonly gradeMin?: string | undefined;
   /** The plan the caller named, in `pay_plan` or in front of a grade. GS comes without its name. */
   readonly payPlan?: { readonly code: string; readonly label?: string } | undefined;
+  readonly promotionMin?: string | undefined;
   /** A group is among them as one entry. */
   readonly series?: readonly CodeEntry[] | undefined;
   readonly states?: readonly UsState[] | undefined;
@@ -141,11 +143,12 @@ export function byParameter({
   currentAgency,
   gradeMax,
   gradeMin,
+  promotionMin,
   payPlan,
   series,
   states,
 }: FilterCodes) {
-  const isAnyGrade = gradeMin === undefined && gradeMax === undefined;
+  const isAnyGrade = gradeMin === undefined && gradeMax === undefined && promotionMin === undefined;
   const bare = {
     series: series?.map(({ code }) => code),
     current_agency: currentAgency?.code,
@@ -154,6 +157,7 @@ export function byParameter({
     pay_plan: payPlan?.code ?? (isAnyGrade ? undefined : DEFAULT_PAY_PLAN),
     grade_min: gradeMin,
     grade_max: gradeMax,
+    promotion_min: promotionMin,
   };
   const named = {
     ...bare,
@@ -172,10 +176,15 @@ export function byParameter({
  * and a plan nobody chose can be told apart.
  */
 export function typedGrades(
-  { grade_max, grade_min, pay_plan: typedPlan }: CodeInputs,
+  { grade_max, grade_min, promotion_min, pay_plan: typedPlan }: CodeInputs,
   { payPlan }: FilterCodes,
-): Pick<FilterQuery, 'grade_max' | 'grade_min' | 'pay_plan'> {
-  return { grade_max, grade_min, pay_plan: typedPlan === undefined ? undefined : payPlan?.code };
+): Pick<FilterQuery, 'grade_max' | 'grade_min' | 'promotion_min' | 'pay_plan'> {
+  return {
+    grade_max,
+    grade_min,
+    promotion_min,
+    pay_plan: typedPlan === undefined ? undefined : payPlan?.code,
+  };
 }
 
 function withName({ code, label }: { readonly code: string; readonly label?: string }): string {
@@ -224,14 +233,25 @@ async function resolveSeriesCodes(
 
 /** A grade can name its plan, as in `WG-10`, but the call must keep to one. */
 async function resolveGrades(
-  { grade_max: typedMax, grade_min: typedMin, pay_plan: typedPlan }: CodeInputs,
+  {
+    grade_max: typedMax,
+    grade_min: typedMin,
+    promotion_min: typedPromotion,
+    pay_plan: typedPlan,
+  }: CodeInputs,
   options: FilterCodeOptions,
-): Promise<Pick<FilterCodes, 'gradeMax' | 'gradeMin' | 'payPlan'>> {
+): Promise<Pick<FilterCodes, 'gradeMax' | 'gradeMin' | 'promotionMin' | 'payPlan'>> {
   const min = typedMin === undefined ? undefined : splitGrade(typedMin);
   const max = typedMax === undefined ? undefined : splitGrade(typedMax);
-  const payPlan = await resolvePlan(typedPlan ?? min?.plan ?? max?.plan, options);
+  const promotion = typedPromotion === undefined ? undefined : splitGrade(typedPromotion);
+  const payPlan = await resolvePlan(
+    typedPlan ?? min?.plan ?? max?.plan ?? promotion?.plan,
+    options,
+  );
 
-  const plans = new Set([payPlan?.code, min?.plan, max?.plan].filter((code) => code !== undefined));
+  const plans = new Set(
+    [payPlan?.code, min?.plan, max?.plan, promotion?.plan].filter((code) => code !== undefined),
+  );
   if (plans.size > 1) {
     throw options.fail(
       'mixed_pay_plans',
@@ -240,7 +260,7 @@ async function resolveGrades(
   }
   const plan = payPlan?.code ?? DEFAULT_PAY_PLAN;
   const [gradeMin, gradeMax] = orderGrades(min?.grade, max?.grade, plan);
-  return { gradeMax, gradeMin, payPlan };
+  return { gradeMax, gradeMin, promotionMin: promotion?.grade, payPlan };
 }
 
 async function resolvePlan(

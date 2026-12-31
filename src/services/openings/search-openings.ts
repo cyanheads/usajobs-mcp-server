@@ -17,6 +17,7 @@ import {
   type Subject,
 } from '../announcements/filters.js';
 import {
+  explainKeywordInput,
   explainMinusKeywords,
   findWaysOut,
   suggestPlaceFilter,
@@ -26,6 +27,7 @@ import { rank } from '../announcements/rank.js';
 import { type RowPosition, type SortOrder, takePage } from '../announcements/row-order.js';
 import type { CodeNames } from '../reference/code-names.js';
 import { INTERNAL_PATH, PUBLIC_PATH } from '../reference/hiring-paths.js';
+import { isUmbrella } from '../windows/scope-pairs.js';
 import { isOpening } from './listing.js';
 import {
   explainNoMatches,
@@ -63,6 +65,8 @@ export interface OpeningsSearch {
   readonly rows: readonly Announcement[];
   /** `YYYY-MM-DD`, US Eastern. */
   readonly today: string;
+  /** Count with every other filter kept. Needed only for advice on an empty first page. */
+  readonly withoutPhrase?: () => number;
 }
 
 /** An announcement with the groups it was let through on. */
@@ -115,6 +119,7 @@ export function searchOpenings({
   query,
   rows,
   today,
+  withoutPhrase,
 }: OpeningsSearch): OpeningsResult {
   const openings = rows.filter((row) => isOpening(row, today));
   const filtered = filterRows(openings, query, names);
@@ -131,23 +136,32 @@ export function searchOpenings({
   if (after) {
     if (page.rows.length === 0) notices.push(PAST_THE_END);
   } else if (matches.length === 0) {
-    const { relaxations, ...waysOut } = findWaysOut(finished);
+    const { relaxations: candidates, ...waysOut } = findWaysOut(finished);
+    const relaxations = [...candidates];
+    if (withoutPhrase) relaxations.push({ param: 'text_phrase', count: withoutPhrase() });
     // Nothing that passed is wanted, so whatever is accepted was too wide.
     const tooWide = { param: 'targeted_only', count: filtered.passed.length - others.length };
+    if (query.targeted_only) relaxations.push(tooWide);
     notices.push(
       ...explainNoMatches({
         ...waysOut,
+        phraseSearch: withoutPhrase !== undefined,
         isScoped,
         openings,
         others: others.length,
         query,
-        relaxations: query.targeted_only ? [...relaxations, tooWide] : relaxations,
+        relaxations,
       }),
     );
   } else {
     notices.push(...suggestPlaceFilter(finished));
   }
   if (!after) {
+    const more = internalElsewhere(query.current_agency, others, names);
+    if (more) notices.push(more);
+    if (openings.length > 0) {
+      notices.push(...explainKeywordInput(finished, matches.length, query.series === undefined));
+    }
     // Those that also lack something else would stay out once the place is settled.
     const missedOnPlace = new Set(filtered.nearMisses.get(placeFilter)?.filter(isWanted));
     notices.push(
@@ -190,6 +204,24 @@ export function searchOpenings({
     ...(judgePlace && { isWantedPlace: (place: Place) => judgePlace(place) === 'pass' }),
     notices,
   };
+}
+
+/** Other paths already admitted some internal jobs. Only excluded rows can add to the result. */
+function internalElsewhere(
+  employer: AgencyTarget | undefined,
+  others: readonly Announcement[],
+  names: CodeNames,
+): string | undefined {
+  if (!employer || !('agencyCode' in employer)) return;
+  const { parent } = employer;
+  // The judicial branch groups independent courts, not offices of one employer.
+  if (!parent || isUmbrella(parent) || parent === 'JL') return;
+  const count = others.filter(
+    (row) => row.departmentCode === parent && row.openTo.includes(INTERNAL_PATH),
+  ).length;
+  if (!count) return;
+  const department = names.agency(parent);
+  return `Passing ${parent} as current_agency would include ${count} more internal announcement${count === 1 ? '' : 's'}${department ? ` (${department})` : ''}. Some may accept employees across the department. Check each announcement’s agency clarification.`;
 }
 
 /** Which groups let an announcement through. */

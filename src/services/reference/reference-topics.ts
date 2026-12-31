@@ -27,6 +27,7 @@ import {
 } from './code-lists.js';
 import { GS_GRADE_RANGES, GS_GRADES_CHECKED_ON, type GsGradeRange } from './gs-grades.js';
 import { CUSTOM_PATH, HIRING_PATHS, HIRING_PATHS_CHECKED_ON } from './hiring-paths.js';
+import { departmentName } from './name-index.js';
 import { agencyNamed, findByWords, payPlanNamed } from './resolve.js';
 import { isGradeText, isSeriesGroup, seriesByCode, seriesIn } from './series-codes.js';
 import { ANNOUNCEMENT_STATUSES, STATUSES_CHECKED_ON } from './statuses.js';
@@ -293,7 +294,11 @@ function searchCodeList(
     const entry = named(filter, hasCode ? list : within);
     if (entry) return isWithin(entry) ? [entry] : [];
   }
-  return findByWords(words, within.entries);
+  const departments =
+    name === 'agencies'
+      ? within.names.active.departmentAliases.get(departmentName(acronym))
+      : undefined;
+  return findByWords(words, within.entries, departments);
 }
 
 /** An entry of a fixed table, with the names it answers to beside its label. */

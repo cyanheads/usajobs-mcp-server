@@ -13,6 +13,7 @@ import {
   disposeOpeningsSnapshot,
   initOpeningsSnapshot,
 } from '@/services/openings/openings-snapshot.js';
+import { disposeTextStore, initTextStore } from '@/services/openings/text-store.js';
 import { disposeCodeLists, initCodeLists } from '@/services/reference/code-lists.js';
 import { disposeUsajobsClient, initUsajobsClient } from '@/services/usajobs/usajobs-client.js';
 import { disposeWindowStore, initWindowStore } from '@/services/windows/window-store.js';
@@ -35,6 +36,7 @@ await createApp({
     const client = initUsajobsClient(core.config.mcpServerVersion);
     initCodeLists(client);
     initWindowStore(client);
+    initTextStore(client);
     initOpeningsSnapshot(client, cacheDir).start(core.config.mcpTransportType);
     initCanvasBridge(core.canvas, core.config.canvas.defaultRowLimit);
   },
@@ -44,6 +46,7 @@ await createApp({
     await disposeOpeningsSnapshot();
     await disposeCodeLists();
     disposeWindowStore();
+    disposeTextStore();
     disposeUsajobsClient();
   },
 });

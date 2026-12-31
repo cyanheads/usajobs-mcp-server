@@ -25,7 +25,7 @@ const grade = name.refine(
 /** By parameter name. A tool can give one a description of its own with `.describe()`. */
 export const filterFields = {
   keywords: wordsOrUnset(name).describe(
-    'Words that must all be in the job title, the series name, or the name or acronym of the agency, department, or office. The start of a word is enough from three letters on, and a plural finds the singular too. The announcement text is not searched. A place goes in states or city.',
+    'All words must match the title, series name, agency, department, office or agency acronym. Prefixes from three letters, plurals and whole compounds like health care match. Between terms, uppercase AND is ignored if the input has lowercase letters. OR and NOT are literal. Announcement text is excluded. Use states or city for places.',
   ),
   series: listOrUnset(name).describe(
     'Occupational series, as four-digit codes or exact names: 2210, or Nurse. A job in any of them matches. GS-2210 is read as 2210, in any pay plan. A group such as 0800 covers every series that begins with 08.',
@@ -37,7 +37,7 @@ export const filterFields = {
     'US states, territories, or DC, as names or postal codes. A job in any of them matches.',
   ),
   city: wordsOrListOrUnset(name).describe(
-    'A city or a list of cities, each alone or with its state or country, such as "San Diego" or "Tokyo, Japan". A job in any of them matches.',
+    'A city or a list of cities, each alone or with its state, country, or both. Commas are optional, as in "Portland OR USA" or "Tokyo, Japan". A job in any of them matches.',
   ),
   pay_plan: blankAsUnset(name).describe(
     'Two-letter pay plan, such as GS or WG. Without a plan here or in front of a grade, grades are taken to be GS.',

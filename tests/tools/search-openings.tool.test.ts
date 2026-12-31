@@ -8,11 +8,12 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildSearchOpeningsTool,
   searchOpeningsTool,
 } from '@/mcp-server/tools/definitions/search-openings.tool.js';
+import { disposeTextStore, initTextStore } from '@/services/openings/text-store.js';
 import { inSeries, location, openTo } from '../helpers/announcements.js';
 import {
   MISSES_WITHOUT_CANDIDATES,
@@ -22,7 +23,7 @@ import {
 import { HOUR, NOON } from '../helpers/openings.js';
 import { AGENCIES, useServices } from '../helpers/services.js';
 import { dataOf, errorIn, leavesOf, plainText } from '../helpers/tool-result.js';
-import { json, text } from '../helpers/upstream.js';
+import { ANNOUNCEMENT_TEXT, json, text } from '../helpers/upstream.js';
 import {
   type AnnouncementRecord,
   announcement,
@@ -31,7 +32,8 @@ import {
   sparseAnnouncement,
 } from '../helpers/usajobs-records.js';
 
-const { archive, codeLists, finishLoading, hold, settle } = useServices();
+const services = useServices();
+const { archive, codeLists, finishLoading, hold, settle } = services;
 
 const strictTool = buildSearchOpeningsTool({ clampLimits: false });
 
@@ -79,6 +81,10 @@ const SOURCE =
   'USAJOBS (https://www.usajobs.gov), US Office of Personnel Management. Unofficial service, not endorsed by OPM.';
 
 describe('both surfaces', () => {
+  beforeEach(() => {
+    initTextStore(services.client);
+  });
+  afterEach(disposeTextStore);
   /** How the text prints a value. */
   const shown = (path: string, value: unknown) => {
     if (typeof value === 'boolean') return value ? 'yes' : 'no';
@@ -150,6 +156,26 @@ describe('both surfaces', () => {
     expect(Object.keys(data.could_not_compare ?? {}).sort()).toEqual(Object.keys(subjects).sort());
     // Nothing the tool can return is missing here, so nothing escapes the comparison below.
     const paths = new Set(leavesOf(data).map(([path]) => path));
+    services.upstream.serve(
+      ANNOUNCEMENT_TEXT,
+      () => true,
+      json({
+        data: archive.records.map(({ usajobsControlNumber }) => ({
+          usajobsControlNumber,
+          summary: 'Local housing',
+        })),
+      }),
+    );
+    const phrase = await call({ agencies: ['BIT'], text_phrase: 'housing', limit: 1 });
+    const withText = dataOf<Data>(phrase);
+    expect(withText.announcements[0]?.text_matches).toEqual([
+      { section: 'summary', excerpt: 'Local housing' },
+    ]);
+    const rendered = plainText(phrase);
+    for (const [path, value] of leavesOf(withText)) {
+      paths.add(path);
+      expect(rendered, path).toContain(shown(path, value));
+    }
     const { announcements, ...others } = searchOpeningsTool.output.shape;
     for (const field of Object.keys(others)) expect(data).toHaveProperty(field);
     for (const field of Object.keys(announcements.element.shape)) {
@@ -1124,6 +1150,7 @@ describe('cursors', () => {
 describe('errors', () => {
   /** The calls that are wrong in themselves. Those of a slow or failing USAJOBS have a file of their own. */
   const cases: [reason: string, input: Arguments, message: string | RegExp][] = [
+    ['text_scope_required', { text_phrase: 'housing' }, /needs a series or agency/],
     [
       'group_required',
       { targeted_only: true },

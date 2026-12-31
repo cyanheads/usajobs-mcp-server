@@ -10,7 +10,7 @@ import {
   type StoredAnnouncement,
 } from '../announcements/announcement.js';
 import { rank } from '../announcements/rank.js';
-import { matchesEveryWord, toWords } from '../announcements/word-match.js';
+import { compileWords, fieldText, hasWordStart } from '../announcements/word-match.js';
 import { CUSTOM_PATH } from '../reference/hiring-paths.js';
 import type { SeriesFromTitles } from '../reference/resolve.js';
 
@@ -59,12 +59,13 @@ export function rankSeriesByTitle(
   { rows }: Listing,
   words: readonly string[],
 ): [code: string, matches: number][] {
-  if (words.length === 0) return [];
-  const wanted = [...new Set(words)];
+  const first = words[0];
+  if (!first) return [];
+  // Only the start is certain here: searchText has lost the title's original neighbors.
+  const matches = compileWords(words);
   const titled = rows.filter(
     ({ searchText, title }) =>
-      // The search text holds the title's words, and is already split.
-      matchesEveryWord(wanted, searchText.split(' ')) && matchesEveryWord(wanted, toWords(title)),
+      hasWordStart(first, searchText.split(' ')) && matches(fieldText(title)),
   );
   return rank(titled.flatMap(({ series }) => series));
 }

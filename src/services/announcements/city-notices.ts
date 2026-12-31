@@ -158,7 +158,9 @@ function splitCities(text: string, isListed: (city: string) => boolean): string[
   for (const joint of JOINTS) {
     const cities: string[] = [];
     for (const joined of joinBlanks(text).split(joint)) {
-      const part = joined.replace(CONJUNCTION, '');
+      // "OR USA" starts with Oregon, even though "or Tacoma" starts with a conjunction.
+      const part =
+        CONJUNCTION.test(joined) && !isRegion(joined) ? joined.replace(CONJUNCTION, '') : joined;
       if (toWords(part).length === 0) continue;
       const before = cities.pop();
       // A state or country belongs to the city in front of it.

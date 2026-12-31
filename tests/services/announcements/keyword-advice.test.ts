@@ -282,6 +282,17 @@ describe('a search that found something', () => {
 });
 
 describe('minus-prefixed keywords', () => {
+  it.each([
+    '-"civil engineer"',
+    '−“civil engineer”',
+    "–'civil engineer'",
+    '-‘civil engineer’',
+    '-(civil engineer)',
+  ])('names the whole phrase in %s once', (term) => {
+    expect(explainMinusKeywords({ keywords: `engineer ${term} ${term}` })).toEqual([
+      'Every keyword has to match; a minus sign doesn\'t leave a word out, so "civil engineer" was required.',
+    ]);
+  });
   it.each<[string, string]>([
     ['physician -psychiatry', '"psychiatry" was required.'],
     ['physician \u2212psychiatry', '"psychiatry" was required.'],
@@ -358,6 +369,8 @@ describe('minus-prefixed keywords', () => {
 
     const shapes: readonly [string, (n: number) => string][] = [
       ['repeated dashes without word', (n) => '-'.repeat(n)],
+      ['unclosed parentheses', (n) => '-(word '.repeat(Math.floor(n / 7))],
+      ['quoted line ending in newline', (n) => `-“${'1'.repeat(n)}\ny`],
       ['nested prefix runs', (n) => '-a '.repeat(Math.max(1, Math.floor(n / 3)))],
       ['long word run after dash', (n) => `-${'a'.repeat(n)}`],
       ['one long line ending in newline', (n) => `${'a'.repeat(n)}\ny`],

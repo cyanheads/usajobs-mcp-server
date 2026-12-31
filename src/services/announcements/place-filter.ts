@@ -5,6 +5,7 @@
  */
 
 import { stateNamed } from '../reference/resolve.js';
+import { US_STATES } from '../reference/us-states.js';
 import { isRemotePlace, type Place } from './announcement.js';
 import { type Outcome, passIf } from './filter-outcome.js';
 import { toWords } from './word-match.js';
@@ -128,9 +129,10 @@ export function buildPlaceTest(query: PlaceQuery): ((place: Place) => Outcome) |
   const cities = citiesOf(query);
   if (cities.length === 0 && country === undefined && states === undefined && !remote) return;
   const wantedCountry = country === undefined ? undefined : countryKey(country);
-  const isWantedCity = cities.length === 0 ? () => true : cityMatcher(cities);
+  const readings = cities.map(toReadings);
+  const isWantedCity = cities.length === 0 ? () => true : cityMatcher(readings.flat());
   // One city in the US is enough for a job that could be anywhere in it.
-  const isAbroad = cities.length > 0 && cities.every(namesPlaceAbroad);
+  const isAbroad = cities.length > 0 && readings.every(namesPlaceAbroad);
 
   const judge = (place: Place): Outcome => {
     const spot = toSpot(place);
@@ -163,7 +165,7 @@ export function citiesOf({ city = [] }: PlaceQuery): readonly string[] {
 /** Tells whether any of these places is in a city, the way a search for that city alone does. */
 export function cityFinder(places: Iterable<Place>): (city: string) => boolean {
   const spots = toSpots(places);
-  return (city) => spots.some(cityMatcher([city]));
+  return (city) => spots.some(cityMatcher(toReadings(city)));
 }
 
 /** What to pass as `city`, as `states`, or as either, to ask for a place that text names. */
@@ -180,32 +182,28 @@ export interface NamedPlace {
 export function placeNamer(
   places: Iterable<Place>,
 ): (words: readonly string[]) => NamedPlace | undefined {
-  /** For the name of a city, the states and the keys of the countries that have one. */
-  const regionsOf = new Map<string, Set<string>>();
-  for (const { country, state, words } of toSpots(places)) {
-    const name = words.join(' ');
-    const regions = regionsOf.get(name) ?? new Set();
-    regionsOf.set(name, regions);
-    for (const region of [state, country]) if (region !== undefined) regions.add(region);
-  }
-  const regionsNamed = (words: readonly string[]) =>
-    regionsOf.get(toPlaceWords(words.join(' ')).join(' '));
+  const byCity = Map.groupBy(toSpots(places), (spot) => spot.words.join(' '));
+  const placesNamed = (words: readonly string[]) =>
+    byCity.get(toPlaceWords(words.join(' ')).join(' '));
 
   return (words) => {
     const name = words.join(' ');
     const isState = stateNamed(name) !== undefined;
-    const isCity = regionsNamed(words) !== undefined;
+    const isCity = placesNamed(words) !== undefined;
     if (isState || isCity)
       return { ...(isState && { states: name }), ...(isCity && { city: name }) };
+    const pair = stateAndCountry(splitTrailingRegion(words));
+    if (pair && pair.words.length > 0) {
+      return byCity.get(pair.words.join(' '))?.some(cityMatcher([pair]))
+        ? { city: name }
+        : undefined;
+    }
     for (let end = words.length - 1; end > 0; end--) {
-      const regions = regionsNamed(words.slice(0, end));
-      if (!regions) continue;
+      const spots = placesNamed(words.slice(0, end));
+      if (!spots) continue;
       const behind = words.slice(end).join(' ');
-      const { country, state } = toRegion(behind);
-      if (
-        (country !== undefined && regions.has(country)) ||
-        (state !== undefined && regions.has(state))
-      ) {
+      const region = toRegion(behind);
+      if (spots.some((spot) => inRegion(spot, region))) {
         return { city: `${words.slice(0, end).join(' ')}, ${behind}` };
       }
     }
@@ -213,9 +211,12 @@ export function placeNamer(
   };
 }
 
-/** Whether text names what can stand behind a city: a US state, territory, or country. */
+/** Whether text names a state, territory, country, or state and country together. */
 export function isRegion(name: string): boolean {
-  return knownRegion(name) !== undefined;
+  return (
+    knownRegion(name) !== undefined ||
+    stateAndCountry(splitTrailingRegion(toWords(name)))?.words.length === 0
+  );
 }
 
 /**
@@ -278,29 +279,49 @@ function knownRegion(name: string): Region | undefined {
   return state !== undefined || country !== undefined ? { state, country } : undefined;
 }
 
-/**
- * Splits a comma-less `<city> <state|territory|country|ISO>` string into its city words and
- * trailing region. Skips bare regions, comma forms, and single generic modifier prefixes.
- */
-function splitTrailingRegion(
-  city: string,
-): { readonly region: Region; readonly words: readonly string[] } | undefined {
-  if (city.includes(',') || bareRegion(city) !== undefined) return;
-  const words = toWords(city);
-  for (let end = 1; end < words.length; end++) {
+/** A country can have a leading "the", a state its postal code. */
+const REGION_WORDS =
+  1 +
+  Math.max(
+    ...[...COUNTRY_KEYS, ...COUNTRY_ALIASES.keys(), ...US_STATES.map(({ label }) => label)].map(
+      (name) => toWords(name).length,
+    ),
+  );
+
+/** Longest trailing region first, so "West Virginia" wins over "Virginia". */
+function splitTrailingRegion(words: readonly string[]) {
+  for (let end = Math.max(1, words.length - REGION_WORDS); end < words.length; end++) {
     const region = knownRegion(words.slice(end).join(' '));
     if (!region) continue;
-    const prefix = toPlaceWords(words.slice(0, end).join(' '));
-    const [only] = prefix;
-    if (
-      prefix.length === 0 ||
-      (prefix.length === 1 && only !== undefined && PLACE_PREFIXES.has(only))
-    ) {
-      return;
-    }
-    return { words: prefix, region };
+    return { words: words.slice(0, end), region };
   }
   return;
+}
+
+/** A state before an explicit country constrains the same location, even if its name repeats. */
+function stateAndCountry(last: ReturnType<typeof splitTrailingRegion>): CityReading | undefined {
+  if (!last?.region.country) return;
+  for (let end = Math.max(0, last.words.length - REGION_WORDS); end < last.words.length; end++) {
+    const name = last.words.slice(end).join(' ');
+    if (name === 'washington dc') continue;
+    const state = stateNamed(name);
+    if (!state) continue;
+    const prefix = toPlaceWords(last.words.slice(0, end).join(' '));
+    if (isModifier(prefix)) return;
+    return {
+      words: prefix,
+      regions: [
+        { state: state.label, country: undefined },
+        { country: last.region.country, state: undefined },
+      ],
+    };
+  }
+  return;
+}
+
+function isModifier(words: readonly string[]): boolean {
+  const [only] = words;
+  return words.length === 1 && only !== undefined && PLACE_PREFIXES.has(only);
 }
 
 /** The most that a caller has reason to put behind a city: its state's code, its state, and its country. */
@@ -312,18 +333,20 @@ interface CityReading {
   readonly words: readonly string[];
 }
 
+function inRegion(spot: Spot, { state, country }: Region): boolean {
+  return (
+    (state !== undefined && spot.state === state) ||
+    (country !== undefined && spot.country === country)
+  );
+}
+
 /** Matches any of the cities, by whole words. */
-function cityMatcher(cities: readonly string[]): (spot: Spot) => boolean {
-  const readings = cities.flatMap(toReadings);
+function cityMatcher(readings: readonly CityReading[]): (spot: Spot) => boolean {
   return (spot) =>
     readings.some(
       ({ regions, words }) =>
         words.every((word) => spot.words.includes(word)) &&
-        regions.every(
-          ({ country, state }) =>
-            (state !== undefined && spot.state === state) ||
-            (country !== undefined && spot.country === country),
-        ),
+        regions.every((region) => inRegion(spot, region)),
     );
 }
 
@@ -333,6 +356,9 @@ function cityMatcher(cities: readonly string[]): (spot: Spot) => boolean {
  * Comma-less `<city> <state|territory|country|ISO>` forms are split as well.
  */
 function toReadings(city: string): CityReading[] {
+  const split = splitTrailingRegion(toWords(city));
+  const pair = stateAndCountry(split);
+  if (pair && pair.words.length > 0) return [pair];
   const parts = city.split(',');
   const behind = parts.slice(1).slice(-MAX_REGIONS).map(toRegion);
   const readings: CityReading[] = [[], ...behind.map((_, first) => behind.slice(first))].map(
@@ -341,32 +367,28 @@ function toReadings(city: string): CityReading[] {
       regions,
     }),
   );
-  const split = splitTrailingRegion(city);
-  if (split) readings.push({ words: split.words, regions: [split.region] });
+  if (split && !city.includes(',') && bareRegion(city) === undefined) {
+    const words = toPlaceWords(split.words.join(' '));
+    if (!isModifier(words)) readings.push({ words, regions: [split.region] });
+  }
   const [unsplit, ...withRegions] = readings;
-  // When the region repeats words already in the city ("Kansas City, Kansas", "New York, New York",
-  // "New York New York", "Virginia Beach Virginia"), the unsplit reading would match that city in
-  // any state because word matching is set-based.
-  if (
-    unsplit !== undefined &&
-    withRegions.some(
-      ({ regions, words }) =>
-        regions.length > 0 &&
-        words.length > 0 &&
-        regions.every(({ country, state }) => state !== undefined || country !== undefined) &&
-        unsplit.words.every((word) => words.includes(word)),
-    )
-  ) {
-    return withRegions;
+  /**
+   * "Kansas City, Kansas" would find Missouri by words alone. Keep those words as a
+   * literal name when the repeated suffix is unrecognized, as in "Camp Zama, Zama".
+   */
+  for (const { regions, words } of withRegions) {
+    if (!unsplit || !words.length) continue;
+    if (regions.some(({ state, country }) => !state && (!country || !COUNTRY_KEYS.has(country))))
+      continue;
+    const literal = new Set(words);
+    if (unsplit.words.every((word) => literal.has(word))) return withRegions;
   }
   return readings;
 }
 
 /** Whether the city comes with a country other than the US, as in `Tokyo, Japan` or `Tokyo Japan`. */
-function namesPlaceAbroad(city: string): boolean {
-  const region = city.includes(',')
-    ? toRegion(city.slice(city.lastIndexOf(',') + 1))
-    : splitTrailingRegion(city)?.region;
+function namesPlaceAbroad(readings: readonly CityReading[]): boolean {
+  const region = readings.at(-1)?.regions.at(-1);
   return (
     region !== undefined &&
     region.state === undefined &&

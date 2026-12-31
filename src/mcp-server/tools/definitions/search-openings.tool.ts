@@ -7,6 +7,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import type { ToolGates } from '../../../config/server-config.js';
+import { TEXT_SECTIONS } from '../../../services/announcements/announcement-text.js';
 import {
   APPOINTMENT_TYPES,
   CLEARANCES,
@@ -17,7 +18,11 @@ import {
   WORK_SCHEDULES,
 } from '../../../services/announcements/filters.js';
 import { SORT_ORDERS } from '../../../services/announcements/row-order.js';
-import { findOpenings, type OpeningsUnderway } from '../../../services/openings/openings-source.js';
+import {
+  findOpenings,
+  type OpeningsUnderway,
+  toLivePairs,
+} from '../../../services/openings/openings-source.js';
 import {
   explainGraduates,
   explainSource,
@@ -29,6 +34,8 @@ import {
   type OpeningsResult,
   searchOpenings,
 } from '../../../services/openings/search-openings.js';
+import type { TextMatch } from '../../../services/openings/text-phrase.js';
+import { getTextStore, MAX_TEXTS } from '../../../services/openings/text-store.js';
 import { getCodeLists } from '../../../services/reference/code-lists.js';
 import type { CodeNames } from '../../../services/reference/code-names.js';
 import {
@@ -41,6 +48,7 @@ import {
 import { Deadline } from '../../../services/usajobs/deadline.js';
 import { todayEastern } from '../../../services/usajobs/eastern-date.js';
 import { describeProgress } from '../../../services/windows/page-progress.js';
+import { MAX_SCOPE_PAIRS } from '../../../services/windows/scope-pairs.js';
 import {
   openingRowSchema,
   renderAnnouncementRow,
@@ -110,7 +118,7 @@ const filtersSchema = z.object({
     `The groups the applicant belongs to. Jobs open to the public match too, unless targeted_only is set. With neither this nor current_agency, only jobs open to the public match. ${SEARCHABLE_PATHS.map(({ code, label }) => `${code} = ${label}`).join('; ')}; ${ANY_PATH} = every group, jobs internal to any agency included. For jobs internal to the applicant's own agency (${INTERNAL_PATH} in open_to), use current_agency instead.`,
   ),
   current_agency: blankAsUnset(z.string().max(MAX_NAME_LENGTH)).describe(
-    'The agency the applicant works for now: code, acronym, or name. Adds the jobs open only to its own employees. A department covers all of its agencies.',
+    'The agency the applicant works for now, by code, acronym, or name. Adds internal postings filed by that agency. A department includes its agencies. Check each posting for restrictions.',
   ),
   targeted_only: z
     .boolean()
@@ -119,6 +127,9 @@ const filtersSchema = z.object({
       'Leave out jobs that are also open to the public, to see only those limited to the groups. Needs hiring_paths or current_agency.',
     ),
   keywords: filterFields.keywords,
+  text_phrase: wordsOrUnset(z.string().max(MAX_NAME_LENGTH)).describe(
+    `A word or phrase in the announcement text. Matches adjacent whole words in order, including regular plurals. A mention can be negative. Needs a series or agency, at most ${MAX_SCOPE_PAIRS} combinations and ${MAX_TEXTS} open announcements before other filters.`,
+  ),
   series: filterFields.series,
   agencies: filterFields.agencies,
   states: filterFields.states,
@@ -135,6 +146,9 @@ const filtersSchema = z.object({
   pay_plan: filterFields.pay_plan,
   grade_min: filterFields.grade_min,
   grade_max: filterFields.grade_max,
+  promotion_min: filterFields.grade_min.describe(
+    'Lowest grade reachable at hire or by promotion, such as 11 or GS-11. Uses the higher of grade_max and promotion_potential within one pay plan. A promotion is not guaranteed.',
+  ),
   salary_min: z
     .number()
     .min(0)
@@ -143,7 +157,7 @@ const filtersSchema = z.object({
       'US dollars a year that the top of the advertised range must reach. Hourly pay is converted to a year.',
     ),
   appointment_types: choicesOrUnset(APPOINTMENT_TYPES).describe(
-    'How long or on what terms the job lasts. A job with any of them matches. Whether telework is allowed is only in the announcement text; telework here is a type of appointment that hardly any job has.',
+    'How long or on what terms the job lasts. A job with any of them matches. For mentions of telework use text_phrase. The telework appointment type is rare.',
   ),
   work_schedules: choicesOrUnset(WORK_SCHEDULES).describe(
     'How the working hours are arranged. A job with any of them matches.',
@@ -188,7 +202,29 @@ type Filters = z.infer<typeof filtersSchema>;
 
 const outputSchema = z.object({
   announcements: z
-    .array(openingRowSchema)
+    .array(
+      openingRowSchema
+        .extend({
+          text_matches: z
+            .array(
+              z
+                .object({
+                  section: z
+                    .enum([...TEXT_SECTIONS, 'agency_clarification'])
+                    .describe('Section containing the phrase.'),
+                  excerpt: z
+                    .string()
+                    .describe(
+                      'The first occurrence with surrounding text. An ellipsis marks omitted context.',
+                    ),
+                })
+                .describe('One matching section.'),
+            )
+            .optional()
+            .describe('With text_phrase, one excerpt per matching section.'),
+        })
+        .describe('One open announcement.'),
+    )
     .describe('The matching announcements on this page, in the order asked for.'),
   next_cursor: nextCursorField,
   limited_to_others: z
@@ -255,7 +291,7 @@ export function buildSearchOpeningsTool({ clampLimits }: Pick<ToolGates, 'clampL
 
   return tool(NAME, {
     description:
-      "Search open federal job announcements by who may apply, occupation, agency, place, grade, and pay. With no hiring_paths it returns jobs open to the public; name the applicant's groups to add the jobs limited to them. Keywords match the title, series name, and hiring organization, not the announcement text, so use a series code to cover a whole occupation. Reports which groups each announcement accepts, not whether a person qualifies.",
+      "Search open federal jobs by who may apply, occupation, agency, place, grade, and pay. With no hiring_paths it returns jobs open to the public. Name the applicant's groups to add jobs limited to them. Use keywords for titles, series names and hiring organizations, or text_phrase for mentions in the announcement itself. Reports which groups each announcement accepts, not whether a person qualifies.",
     annotations: { readOnlyHint: true, openWorldHint: true },
     sourceUrl:
       'https://github.com/cyanheads/usajobs-mcp-server/blob/main/src/mcp-server/tools/definitions/search-openings.tool.ts',
@@ -278,7 +314,7 @@ export function buildSearchOpeningsTool({ clampLimits }: Pick<ToolGates, 'clampL
       {
         reason: 'snapshot_loading',
         code: JsonRpcErrorCode.ServiceUnavailable,
-        when: 'No recent listing of open announcements is at hand, and reading it, or the series and agencies asked for, takes longer than this call has.',
+        when: 'Reading the listing, the series and agencies asked for, or their announcement texts takes longer than this call has.',
         recovery:
           'Add single series or agencies to get an answer without the full listing, or repeat this call after the wait given; the listing takes a minute or more to load and keeps loading meanwhile.',
         retryable: true,
@@ -286,11 +322,19 @@ export function buildSearchOpeningsTool({ clampLimits }: Pick<ToolGates, 'clampL
       {
         reason: 'upstream_unavailable',
         code: JsonRpcErrorCode.ServiceUnavailable,
-        when: 'USAJOBS did not send the open announcements, or a code list needed to understand an input.',
+        when: 'USAJOBS did not send the open announcements, their texts, or a code list needed to understand an input.',
         recovery:
           'Wait about a minute, then repeat this call with the same arguments; USAJOBS is slow or not answering right now.',
         retryable: true,
         thrownBy: 'service',
+      },
+      {
+        reason: 'text_scope_required',
+        code: JsonRpcErrorCode.ValidationError,
+        when: `text_phrase has no readable series or agency scope, more than ${MAX_SCOPE_PAIRS} combinations or more than ${MAX_TEXTS} open announcements.`,
+        recovery:
+          'Name a single series or agency, or combine one of each to narrow the search. A series group needs an agency. Leave out text_phrase for a broader search.',
+        retryable: false,
       },
       {
         reason: 'group_required',
@@ -330,7 +374,7 @@ export function buildSearchOpeningsTool({ clampLimits }: Pick<ToolGates, 'clampL
       {
         reason: 'mixed_pay_plans',
         code: JsonRpcErrorCode.ValidationError,
-        when: 'pay_plan, grade_min, and grade_max name different pay plans.',
+        when: 'The grades, promotion_min or pay_plan name different pay plans.',
         recovery:
           'Give the grades and pay_plan of one pay plan, and make a separate call for each other plan.',
         retryable: false,
@@ -379,6 +423,15 @@ export function buildSearchOpeningsTool({ clampLimits }: Pick<ToolGates, 'clampL
       const after = cursor === undefined ? undefined : decodeCursor(cursor, hash);
       if (after?.ok === false) throw ctx.fail('invalid_cursor', after.problem);
 
+      const phrase = filters.text_phrase;
+      const pairs = phrase === undefined ? undefined : toLivePairs(query);
+      if (phrase !== undefined && !pairs) {
+        throw ctx.fail(
+          'text_scope_required',
+          `text_phrase needs a series or agency and at most ${MAX_SCOPE_PAIRS} archive queries.`,
+        );
+      }
+
       const names = getCodeLists();
       const [source] = await Promise.all([
         findOpenings(query, { context: ctx, deadline }),
@@ -390,20 +443,56 @@ export function buildSearchOpeningsTool({ clampLimits }: Pick<ToolGates, 'clampL
 
       const page = pageSize.apply(limit);
       const lacksNames = query.keywords !== undefined && !names.hasNames;
-      const result = searchOpenings({
+      const today = todayEastern();
+      const texts =
+        phrase !== undefined && pairs
+          ? await getTextStore().search(
+              phrase,
+              pairs,
+              source.openings.rows,
+              today,
+              { context: ctx, deadline },
+              query.series,
+            )
+          : undefined;
+      if (texts?.state === 'too_broad') {
+        throw ctx.fail(
+          'text_scope_required',
+          `More than ${MAX_TEXTS} open announcements belong to these series and agencies before other filters.`,
+        );
+      }
+      if (texts?.state === 'loading')
+        throw ctx.fail('snapshot_loading', ...describeLoading(texts, query));
+      const search = {
         after: after?.position,
         isScoped: source.isScoped,
         limit: page.limit,
         names,
         query,
         rows: source.openings.rows,
-        today: todayEastern(),
-      });
+        today,
+      };
+      const result = texts
+        ? searchOpenings({
+            ...search,
+            isScoped: true,
+            rows: texts.rows,
+            withoutPhrase: () => searchOpenings(search).total,
+          })
+        : searchOpenings(search);
       ctx.enrich.total(result.total);
       ctx.enrich({ applied, as_of: source.openings.asOf, source: SOURCE });
 
       const notices = [
         ...(page.notice === undefined ? [] : [page.notice]),
+        ...(texts && !after && result.notices.length
+          ? ['Suggestions for other filters consider only announcements matching text_phrase.']
+          : []),
+        ...(texts?.missing
+          ? [
+              `Announcement text is missing for ${texts.missing} open jobs in this scope. Their phrase matches are unknown.`,
+            ]
+          : []),
         ...result.notices,
         ...(lacksNames ? [KEYWORDS_WITHOUT_NAMES] : []),
         ...explainSource(source, query),
@@ -412,7 +501,7 @@ export function buildSearchOpeningsTool({ clampLimits }: Pick<ToolGates, 'clampL
         ...explainGraduates(filters.hiring_paths ?? []),
       ];
       if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
-      return toOutput(result, hash, names);
+      return toOutput(result, hash, names, texts?.matches);
     },
 
     format: (output) => [{ type: 'text', text: render(output) }],
@@ -497,12 +586,18 @@ function describeLoading(
   return [message, { ...data, recovery: { hint } }];
 }
 
-function toOutput(result: OpeningsResult, hash: string, names: CodeNames): Output {
+function toOutput(
+  result: OpeningsResult,
+  hash: string,
+  names: CodeNames,
+  excerpts?: ReadonlyMap<string, TextMatch[]>,
+): Output {
   const { couldNotCompare, isWantedPlace, limitedToOthers, matches, next, relatedSeries } = result;
   return {
     announcements: matches.map(({ announcement, matchedPaths }) => ({
       ...toAnnouncementRow(announcement, names, isWantedPlace && { isWanted: isWantedPlace }),
       matched_paths: [...matchedPaths],
+      ...(excerpts && { text_matches: excerpts.get(announcement.controlNumber) }),
     })),
     ...(next && { next_cursor: encodeCursor(hash, next) }),
     limited_to_others: {
@@ -524,7 +619,14 @@ function render({
   const groups = others.by_path.map(({ code, count }) => `${code} ${count}`).join('; ');
   return [
     ...(announcements.length > 0
-      ? announcements.map(renderAnnouncementRow)
+      ? announcements.map((row) =>
+          [
+            renderAnnouncementRow(row),
+            ...(row.text_matches ?? []).map(({ section, excerpt }) =>
+              renderFacts({ [section]: excerpt }),
+            ),
+          ].join('\n'),
+        )
       : ['No announcements.']),
     renderFacts({
       'Limited to other groups': groups ? `${others.count} (${groups})` : String(others.count),

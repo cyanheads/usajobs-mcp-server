@@ -29,18 +29,74 @@ export function toWords(text: string): string[] {
   return plain.match(WORD) ?? [];
 }
 
-/**
- * Whether every query word matches a word of the text: a prefix from three characters, else the
- * whole word. A plural finds its singular too, but only as a whole word: titles say "Nurse", and
- * people ask for nurses.
- */
+/** The original words and exact compounds made from neighbors in the same field. */
+export interface WordText {
+  readonly joined: string;
+  readonly words: string;
+}
+
+/** A spaced dash separates title and subtitle. A hyphen inside a word still permits a join. */
+export function fieldText(...fields: (string | undefined)[]): WordText {
+  return wordText(fields.flatMap((field) => field?.split(/\s[-–—]\s/u).map(toWords) ?? []));
+}
+
+/** Separating fields before joining keeps, for example, an office and an agency apart. */
+function wordText(fields: readonly (readonly string[])[]): WordText {
+  const joined: string[] = [];
+  for (const field of fields) {
+    let previous: string | undefined;
+    for (const word of field) {
+      if (isPart(word)) {
+        if (previous) joined.push(previous + word);
+        previous = word;
+      } else {
+        previous = undefined;
+      }
+    }
+  }
+  return {
+    words: spaceWords(fields.map((field) => field.join(' ')).join(' ')),
+    joined: spaceWords(joined.join(' ')),
+  };
+}
+
+const isPart = (word: string) => /^\p{L}{3,}$/u.test(word);
+
+/** Whether the query can be covered by individual words and non-overlapping adjacent pairs. */
 export function matchesEveryWord(query: readonly string[], text: readonly string[]): boolean {
-  return query.every((wanted) =>
-    wanted.length < MIN_PREFIX_LENGTH
-      ? text.includes(wanted)
-      : text.some((word) => word.startsWith(wanted)) ||
-        singularsOf(wanted).some((singular) => text.includes(singular)),
-  );
+  if (query[0] && !hasWordStart(query[0], text)) return false;
+  return compileWords(query)(wordText([text]));
+}
+
+/** A cheap negative check even on deduplicated words. A plural like "flies" keeps only "fl". */
+export function hasWordStart(first: string, text: readonly string[]): boolean {
+  const start = first.slice(0, 2);
+  return text.some((word) => word.startsWith(start));
+}
+
+/** Prepares a query once for a whole listing, keeping the order and repeated words. */
+export function compileWords(query: readonly string[]): (text: WordText) => boolean {
+  const tests = query.map((word, i) => {
+    const previous = query[i - 1];
+    const pair = previous && isPart(previous) && isPart(word) ? wholeForms(previous + word) : [];
+    const single = wordTest(word);
+    const split = word.length >= 6 && isPart(word) ? wholeForms(word) : [];
+    return { single, split, pair };
+  });
+  return ({ words, joined }) => {
+    // A greedy match can strand the last word. Keep both possible starts for the next step.
+    let before = false;
+    let through = true;
+    for (const { single, split, pair } of tests) {
+      const matched: boolean =
+        (through && (single(words) || split.some((form) => joined.includes(form)))) ||
+        (before && pair.some((form) => words.includes(form)));
+      if (!through && !matched) return false;
+      before = through;
+      through = matched;
+    }
+    return through;
+  };
 }
 
 /** Words joined by single spaces, in the form {@link wordTest} takes them. */
@@ -48,16 +104,21 @@ export function spaceWords(words: string): string {
   return ` ${words} `;
 }
 
-/**
- * The rule of {@link matchesEveryWord} for one query word and a text in one piece, from
- * {@link spaceWords}. Over thousands of texts that takes a fraction of the time, because none of
- * them has to be split.
- */
+function wholeForms(word: string): string[] {
+  return [word, ...singularsOf(word)].map(spaceWords);
+}
+
+/** A prefix from three characters, else a whole word. A plural finds its whole singular too. */
 export function wordTest(wanted: string): (spaced: string) => boolean {
-  const forms =
-    wanted.length < MIN_PREFIX_LENGTH
-      ? [` ${wanted} `]
-      : [` ${wanted}`, ...singularsOf(wanted).map((singular) => ` ${singular} `)];
+  const spellings = [wanted];
+  if (/^advis[eo]rs?$/.test(wanted)) {
+    spellings.push(wanted.replace(/^advis[eo]/, wanted.startsWith('advise') ? 'adviso' : 'advise'));
+  }
+  const forms = spellings.flatMap((word) =>
+    word.length < MIN_PREFIX_LENGTH
+      ? [spaceWords(word)]
+      : [` ${word}`, ...singularsOf(word).map(spaceWords)],
+  );
   return (spaced) => forms.some((form) => spaced.includes(form));
 }
 

@@ -153,6 +153,29 @@ describe('seriesFromTitles', () => {
 });
 
 describe('rankSeriesByTitle', () => {
+  it('keeps compound and plural matches through the title prefilter', () => {
+    const jobs = listingOf(
+      announcement({ positionTitle: 'Firefighter', ...series('0081') }),
+      announcement({ positionTitle: 'Fire Fighter', ...series('0081') }),
+      announcement({ positionTitle: 'Fly', ...series('1234') }),
+    );
+    expect(rankSeriesByTitle(jobs, ['firefighter'])).toEqual([['0081', 2]]);
+    expect(rankSeriesByTitle(jobs, ['fire', 'fighters'])).toEqual([['0081', 2]]);
+    expect(rankSeriesByTitle(jobs, ['flies'])).toEqual([['1234', 1]]);
+  });
+
+  it('does not join words across the separator between title and subtitle', () => {
+    const jobs = listingOf(
+      announcement({
+        positionTitle: 'Job Fair - Child & Youth Program Assistant',
+        ...series('1702'),
+      }),
+      announcement({ positionTitle: 'Fork-Lift Operator', ...series('5704') }),
+    );
+    expect(rankSeriesByTitle(jobs, ['fairchild'])).toEqual([]);
+    expect(rankSeriesByTitle(jobs, ['forklift'])).toEqual([['5704', 1]]);
+  });
+
   const listing = listingOf(
     announcement({ positionTitle: 'Harbor Pilot (Night)', ...series('5784') }),
     announcement({ positionTitle: 'Harbor Pilot', ...series('5784', '0303') }),

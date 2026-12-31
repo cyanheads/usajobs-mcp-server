@@ -85,6 +85,14 @@ function shown(path: string, value: unknown): string {
 }
 
 describe('both surfaces', () => {
+  it('carries keyword advice through the history scope and both result surfaces', async () => {
+    archive.records = listed({ positionTitle: 'Firefighter', ...inSeries('0610') });
+    const result = await call({ agencies: ['QX'], keywords: 'fire fighter AND GS-0610' });
+    const hint = 'With "0610" as series instead, 1 matches.';
+    expect(dataOf<Data>(result).notice).toContain(hint);
+    expect(plainText(result)).toContain(hint);
+    expect(codeLists.requests).not.toContain('payplans');
+  });
   it('carry the same data, with every field in use', async () => {
     archive.records = [
       announcement({

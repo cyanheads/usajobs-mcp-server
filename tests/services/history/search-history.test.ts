@@ -36,6 +36,38 @@ function search(
 const oregon = { positionlocations: [location('Astoria', 'Oregon')] };
 const georgia = { positionlocations: [location('Savannah', 'Georgia')] };
 
+describe('keyword hints on the first history page', () => {
+  const jobs = {
+    a: { ...inSeries('0610'), positionTitle: 'Health Care Nurse' },
+    b: { ...inSeries('0610'), positionTitle: 'Healthcare Nurse' },
+  };
+  it('only suggests series inside an agency or department read without a series', () => {
+    const query = { keywords: 'healthcare AND 0610' };
+    const pairs = [{ departmentCode: 'QX' }];
+    expect(search(jobs, query, { pairs }).notices).toContain(
+      'With "0610" as series instead, 2 match.',
+    );
+    for (const options of [
+      { pairs: [] },
+      { pairs, series: ['0600'] },
+      { pairs: [{ agencyCode: 'QXTB', series: '0610' }] },
+    ]) {
+      expect(search(jobs, query, options).notices.join(' ')).not.toContain('as series');
+    }
+  });
+  it('keeps a quoted minus phrase required without suggesting an openings-only filter', () => {
+    const query = { keywords: 'nurse AND −“health care”' };
+    const first = search(jobs, query, { limit: 1 });
+    expect(first.found).toBe('ab');
+    expect(first.page).toBe('b');
+    expect(first.notices.join(' ')).toContain('"health care" was required');
+    expect(search(jobs, query, { after: first.next }).notices).toEqual([]);
+    expect(search(jobs, { keywords: 'nurse OR doctor' }).notices.join(' ')).toContain(
+      'separate searches',
+    );
+  });
+});
+
 describe('a page', () => {
   const records: Records = {
     a: { positionOpenDate: '2024-05-01', usajobsControlNumber: 99 },

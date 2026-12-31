@@ -298,6 +298,9 @@ describe('text that names a place in full', () => {
     ['landstuhl germany', { city: 'landstuhl, germany' }],
     ['tokyo jp', { city: 'tokyo, jp' }],
     ['seattle usa', { city: 'seattle, usa' }],
+    ['seattle wa usa', { city: 'seattle wa usa' }],
+    ['kansas city kansas usa', undefined],
+    ['seattle wa japan', undefined],
     // No city of that name is there.
     ['seattle va', undefined],
     ['seattle oregon', undefined],
@@ -543,6 +546,8 @@ describe('comma-less city with state, territory, or country', () => {
     ['Portland Oregon', 'unknown'],
     ['Seattle USA', 'unknown'],
     ['Seattle US', 'unknown'],
+    ['Portland, Oregon USA', 'unknown'],
+    ['Portland, Oregon Japan', 'fail'],
     ['San Juan Puerto Rico', 'unknown'],
     ['San Juan PR', 'unknown'],
     ['Hagatna Guam', 'unknown'],

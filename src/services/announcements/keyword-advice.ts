@@ -15,15 +15,13 @@ import {
   matching,
   type Relaxation,
 } from './filter-rows.js';
-import { type FilterQuery, keywordFilter, keywordMatcher } from './filters.js';
+import { type FilterQuery, keywordFilter, keywordText } from './filters.js';
+import { keywordTerms, minusTerms } from './keyword-terms.js';
 import { buildPlaceTest, type NamedPlace, placeNamer } from './place-filter.js';
-import { spaceWords, toWords } from './word-match.js';
+import { compileWords, spaceWords, toWords } from './word-match.js';
 
 const ANY_OF = new Intl.ListFormat('en-US', { type: 'disjunction' });
 const ALL_OF = new Intl.ListFormat('en-US', { type: 'conjunction' });
-
-/** A keyword token prefixed with `-`, minus `−` (U+2212), or en-dash `–` (U+2013) before a word. */
-const MINUS_TOKEN = /^[-\u2212\u2013][\p{L}\p{N}]/u;
 
 /** The longest name of a place that is looked for, in words. Those of cities reach six. */
 const MAX_NAME_WORDS = 8;
@@ -69,7 +67,7 @@ export function findWaysOut(search: FinishedSearch): WaysOut {
   const parts = splitKeywords(search);
   if (parts.length === 0) return { relaxations };
 
-  const { tallies, unseen } = tallyKeywords(search, parts);
+  const tallies = tallyKeywords(search, parts);
   const place = suggestPlace(search, tallies);
   const isBlamed = tallies.length > 1 && tallies.some(({ freed }) => freed.length > 0);
   // Without any that finds something, the count without all of them says more.
@@ -88,8 +86,46 @@ export function findWaysOut(search: FinishedSearch): WaysOut {
     unused:
       isBlamed || place || rows.length === 0 || countWords(parts) === 1
         ? undefined
-        : describeUnused(rows, unseen, names),
+        : describeUnused(rows, parts, names),
   };
+}
+
+/** First-page advice for literal operators and for a code that would find more as a series. */
+export function explainKeywordInput(
+  { filtered, isWanted = () => true, names, query }: FinishedSearch,
+  found: number,
+  canSuggestSeries: boolean,
+): string[] {
+  if (!query.keywords) return [];
+  const { terms, or, not, lowercaseOr, lowercaseNot } = keywordTerms(query.keywords);
+  const notices: string[] = [];
+  if (or || (lowercaseOr && !found)) {
+    notices.push('OR was required as a word. Run separate searches for the alternatives.');
+  }
+  if (not || (lowercaseNot && !found)) {
+    notices.push('NOT was required as a word. It does not exclude the term that follows.');
+  }
+  if (!canSuggestSeries) return notices;
+  const codes = terms.map(({ token }) => /^(?:[a-z]{2}[-−–]?)?(\d{4})$/i.exec(token)?.[1]);
+  for (const code of new Set(codes)) {
+    if (!code || !names.series(code)) continue;
+    const remaining = terms.flatMap(({ words }, i) => (codes[i] === code ? [] : words));
+    const matches = compileWords(remaining);
+    const textOf = keywordText(names);
+    let count = 0;
+    for (const rows of [filtered.passed, filtered.nearMisses.get(keywordFilter) ?? []]) {
+      for (const row of rows) {
+        if (
+          row.series.includes(code) &&
+          isWanted(row) &&
+          (!remaining.length || matches(textOf(row)))
+        )
+          count++;
+      }
+    }
+    if (count > found) notices.push(`With ${quote(code)} as series instead, ${matching(count)}.`);
+  }
+  return notices;
 }
 
 /** Options for {@link explainMinusKeywords}. */
@@ -108,15 +144,7 @@ export function explainMinusKeywords(
   { hasSupervisoryFilter = false }: MinusKeywordOptions = {},
 ): string[] {
   if (keywords === undefined) return [];
-  const terms = [
-    ...new Set(
-      keywords
-        .split(/[\s,;]+/u)
-        .filter((token) => MINUS_TOKEN.test(token))
-        .map((token) => toWords(token).join(' '))
-        .filter((term) => term !== ''),
-    ),
-  ];
+  const terms = minusTerms(keywords);
   if (terms.length === 0) return [];
   const listed = ALL_OF.format(terms.map(quote));
   const verb = terms.length > 1 ? 'were' : 'was';
@@ -137,7 +165,7 @@ export function explainMinusKeywords(
 export function suggestPlaceFilter(search: FinishedSearch): string[] {
   const parts = splitKeywords(search);
   if (!parts.some(({ place }) => place)) return [];
-  const { tallies } = tallyKeywords(search, parts);
+  const tallies = tallyKeywords(search, parts);
   const place = suggestPlace(
     search,
     tallies.filter(({ part }) => part.place && !isInOfficeName(part, parts, search)),
@@ -183,23 +211,20 @@ interface KeywordPart {
 const countWords = (parts: readonly KeywordPart[]) =>
   new Set(parts.flatMap(({ words }) => words)).size;
 
-/** Takes keywords apart, each part once, in the order typed. */
+/** Keep repetitions here: a repeat can be part of another compound. */
 function splitKeywords({ query: { keywords = '' }, rows }: FinishedSearch): KeywordPart[] {
-  const typed = keywords
-    .split(/[\s,;]+/u)
-    .map(toWords)
-    .filter((words) => words.length > 0);
+  const typed = keywordTerms(keywords).terms.map(({ words }) => words);
   if (typed.length === 0) return [];
   const nameOf = placeNamer(rows.flatMap(({ locations }) => locations));
-  const parts = new Map<string, KeywordPart>();
+  const parts: KeywordPart[] = [];
   for (let start = 0; start < typed.length; ) {
     const { end, place } = takePart(typed, start, nameOf);
     const words = typed.slice(start, end).flat();
     const label = words.join(' ');
-    if (!parts.has(label)) parts.set(label, { label, place, words });
+    parts.push({ label, place, words });
     start = end;
   }
-  return [...parts.values()];
+  return parts;
 }
 
 /** The longest part that starts here. */
@@ -224,31 +249,37 @@ function takePart(
 interface KeywordTally {
   /** How many have it. */
   alone: number;
-  /** Those that have all the other parts, and not this one. */
+  /** Those matching the query with this part removed. */
   readonly freed: Announcement[];
   readonly part: KeywordPart;
 }
 
-/** Counts every part in one walk, which also finds the words that none of the announcements has. */
+/** Counts each distinct part in one walk, preserving original order within each alternative. */
 function tallyKeywords(
   { filtered, isWanted = () => true, names }: FinishedSearch,
   parts: readonly KeywordPart[],
-): { tallies: KeywordTally[]; unseen: ReadonlySet<string> } {
-  const unseen = new Set(parts.flatMap(({ words }) => words));
-  const wordsOf = keywordMatcher([...unseen], names);
-  const tallies = parts.map((part): KeywordTally => ({ alone: 0, freed: [], part }));
-  for (const row of filtered.nearMisses.get(keywordFilter) ?? []) {
-    if (!isWanted(row)) continue;
-    const has = wordsOf(row);
-    for (const word of unseen) if (has(word)) unseen.delete(word);
-    const missing = tallies.filter((tally) => {
-      const isThere = tally.part.words.every(has);
-      if (isThere) tally.alone++;
-      return !isThere;
-    });
-    if (missing.length === 1) missing[0]?.freed.push(row);
+): KeywordTally[] {
+  const textOf = keywordText(names);
+  const distinct = new Map(parts.map((part) => [part.label, part]));
+  // Removing a word can bring the two either side together or split a compound.
+  const tallies = [...distinct.values()].map((part) => ({
+    alone: 0,
+    freed: [] as Announcement[],
+    part,
+    only: compileWords(part.words),
+    without: compileWords(parts.flatMap((p) => (p.label === part.label ? [] : p.words))),
+  }));
+  for (const rows of [filtered.passed, filtered.nearMisses.get(keywordFilter) ?? []]) {
+    for (const row of rows) {
+      if (!isWanted(row)) continue;
+      const text = textOf(row);
+      for (const tally of tallies) {
+        if (tally.only(text)) tally.alone++;
+        if (tally.without(text)) tally.freed.push(row);
+      }
+    }
   }
-  return { tallies, unseen };
+  return tallies;
 }
 
 /** `With "new york" as states instead, 52 match; as city, 19.` Only when that finds more than the search did. */
@@ -265,7 +296,7 @@ function suggestPlace(
         .flatMap((param) => {
           const value = place[param];
           if (value === undefined || query[param] !== undefined) return [];
-          return [{ count: countIn([...freed, ...found], query, param, value), param, value }];
+          return [{ count: countIn(freed, query, param, value), param, value }];
         })
         .filter(({ count }) => count > found.length)
         .sort((a, b) => b.count - a.count),
@@ -304,20 +335,19 @@ function describeAlone(tallies: readonly KeywordTally[]): string | undefined {
 /**
  * `No announcement here has the keyword "zebra".` It is about all that was searched, whatever the
  * other filters leave of it.
- *
- * @param unseen - Those not in anything that passes the other filters.
  */
 function describeUnused(
   rows: readonly Announcement[],
-  unseen: ReadonlySet<string>,
+  parts: readonly KeywordPart[],
   names: CodeNames,
 ): string | undefined {
-  const unused = new Set(unseen);
-  const wordsOf = keywordMatcher([...unused], names);
+  const unused = new Set(parts.flatMap(({ words }) => words));
+  const textOf = keywordText(names);
+  const singles = new Map([...unused].map((word) => [word, compileWords([word])]));
   for (const row of rows) {
     if (unused.size === 0) break;
-    const has = wordsOf(row);
-    for (const word of unused) if (has(word)) unused.delete(word);
+    const text = textOf(row);
+    for (const word of unused) if (singles.get(word)?.(text)) unused.delete(word);
   }
   if (unused.size === 0) return;
   const listed = ANY_OF.format([...unused].map(quote));

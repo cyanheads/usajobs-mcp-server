@@ -14,6 +14,7 @@ import {
 } from '../announcements/filter-rows.js';
 import type { FilterQuery } from '../announcements/filters.js';
 import {
+  explainKeywordInput,
   explainMinusKeywords,
   findWaysOut,
   suggestPlaceFilter,
@@ -148,6 +149,11 @@ export function explainMatches(
     notices.push(...suggestPlaceFilter({ filtered, names, query, rows }));
   }
   if (rows.length > 0) {
+    // Individual series are in the archive pairs. Groups are applied to an agency read here.
+    const agencyOnly = !series && pairs.length > 0 && pairs.every((pair) => !pair.series);
+    notices.push(
+      ...explainKeywordInput({ filtered, names, query, rows }, filtered.passed.length, agencyOnly),
+    );
     notices.push(...explainMinusKeywords(query, { hasSupervisoryFilter: false }));
   }
   notices.push(...explainUnlistedCities(rows, query, { filtered, hasCountryFilter: false }));

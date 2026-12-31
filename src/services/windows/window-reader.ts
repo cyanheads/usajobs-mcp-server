@@ -135,7 +135,7 @@ export class WindowReader {
 }
 
 /** Whether USAJOBS turned the request itself down. An answer it can't read has no status. */
-function isRefusal(error: unknown): boolean {
+export function isRefusal(error: unknown): boolean {
   if (!(error instanceof McpError)) return false;
   const { reason, retryable, status } = error.data ?? {};
   return reason === UPSTREAM_UNAVAILABLE && retryable === false && status !== undefined;

@@ -72,7 +72,7 @@ export async function findOpenings(
  * many combinations, or names what the archive can't be asked for: a group of agencies, or a
  * group of series by itself.
  */
-function toLivePairs({ agencies = [], series = [] }: FilterQuery): ScopePair[] | undefined {
+export function toLivePairs({ agencies = [], series = [] }: FilterQuery): ScopePair[] | undefined {
   const scopes = agencies.map(toArchiveScope);
   if (!scopes.every((scope) => scope !== undefined)) return;
   const pairs = toScopePairs(series, scopes);

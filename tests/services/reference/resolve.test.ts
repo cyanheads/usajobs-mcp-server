@@ -262,21 +262,30 @@ describe('what is offered for a miss', () => {
     expect(offered(resolveAgency('kite kite kite lantern bell', list))).toEqual(['AA01']);
     expect(offered(resolveAgency('kite lantern bell', list))).toEqual(['AA02']);
 
-    const startsWith = vi.spyOn(String.prototype, 'startsWith');
+    const includes = vi.spyOn(String.prototype, 'includes');
     const compared = (input: string) => {
-      startsWith.mockClear();
+      includes.mockClear();
       resolveAgency(input, list);
-      return startsWith.mock.calls.length;
+      // Single-word prefixes are searched with a leading space. Adjacent pairs are separate tests.
+      return includes.mock.calls.filter(([word]) => word === ' kite' || word === ' zebra').length;
     };
     const once = compared('kite zebra');
     expect(once).toBeGreaterThan(0);
     expect(compared('kite zebra '.repeat(20))).toBe(once);
-    startsWith.mockRestore();
+    includes.mockRestore();
   });
 
   it('has an acronym among the words', () => {
     const list = listOf(['AA01', 'Office of Kites', { acronym: 'KITEX' }], ['AA02', 'Museum']);
     expect(offered(resolveAgency('kitex office', list))).toEqual(['AA01']);
+  });
+
+  it('keeps repeated parts of compounds and separates a name from its acronym', () => {
+    const { entries } = listOf(['AA01', 'Kite Lighthouse', { acronym: 'KLA' }]);
+    expect(findByWords(['kite', 'light', 'house', 'light'], entries)).toEqual(entries);
+    expect(findByWords(['light', 'house', 'house'], entries)).toEqual([]);
+    expect(findByWords(['lighthousekla'], entries)).toEqual([]);
+    expect(findByWords(['harborlights'], listOf(['AA02', 'Harbor - Lights']).entries)).toEqual([]);
   });
 
   it('has the entry first whose code it begins with, whatever follows', () => {

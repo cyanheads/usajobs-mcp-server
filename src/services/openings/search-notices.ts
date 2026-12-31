@@ -33,6 +33,8 @@ export interface EmptySearch extends WaysOut {
   readonly openings: readonly Announcement[];
   /** How many match but accept only groups that were not asked for. */
   readonly others: number;
+  /** A phrase search reads only the requested series, even for a group within an agency. */
+  readonly phraseSearch?: boolean;
   readonly query: FilterQuery;
 }
 
@@ -40,7 +42,7 @@ export interface EmptySearch extends WaysOut {
 export function explainNoMatches(search: EmptySearch): string[] {
   const { isScoped, openings, others, query, unused } = search;
   const more = unused === undefined ? [] : [unused];
-  if (query.country !== undefined) {
+  if (query.country !== undefined && !search.phraseSearch) {
     const countries = rankCountries(openings);
     const wanted = countryKey(query.country);
     if (!countries.some((name) => countryKey(name) === wanted)) {
@@ -154,8 +156,13 @@ function describeCause({ alternative, others, relaxations }: EmptySearch): strin
   );
 }
 
-function describeScopedCause({ alternative, query, relaxations }: EmptySearch): string {
-  const hasEverySeries = hasGroup(query);
+function describeScopedCause({
+  alternative,
+  query,
+  relaxations,
+  phraseSearch,
+}: EmptySearch): string {
+  const hasEverySeries = !phraseSearch && hasGroup(query);
   // Without these the search would cover announcements that were never read.
   const testable = relaxations.filter(
     ({ param }) => param !== 'agencies' && (param !== 'series' || hasEverySeries),
