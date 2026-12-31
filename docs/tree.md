@@ -1,6 +1,6 @@
 # usajobs-mcp-server - Directory Structure
 
-Generated on: 2026-12-23 02:28:49
+Generated on: 2026-12-31 04:47:07
 
 ```text
 usajobs-mcp-server/
@@ -133,7 +133,6 @@ usajobs-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -177,6 +176,7 @@ usajobs-mcp-server/
 │   │   │   ├── grades.ts
 │   │   │   ├── html-to-markdown.ts
 │   │   │   ├── keyword-advice.ts
+│   │   │   ├── keyword-terms.ts
 │   │   │   ├── misread-text.ts
 │   │   │   ├── place-filter.ts
 │   │   │   ├── rank.ts
@@ -202,9 +202,12 @@ usajobs-mcp-server/
 │   │   │   ├── openings-load.ts
 │   │   │   ├── openings-snapshot.ts
 │   │   │   ├── openings-source.ts
+│   │   │   ├── other-postings.ts
 │   │   │   ├── search-notices.ts
 │   │   │   ├── search-openings.ts
-│   │   │   └── snapshot-file.ts
+│   │   │   ├── snapshot-file.ts
+│   │   │   ├── text-phrase.ts
+│   │   │   └── text-store.ts
 │   │   ├── reference/
 │   │   │   ├── agency-acronyms.ts
 │   │   │   ├── code-lists.ts
@@ -286,12 +289,15 @@ usajobs-mcp-server/
 │   │   │   └── search-history.test.ts
 │   │   ├── openings/
 │   │   │   ├── listing.test.ts
+│   │   │   ├── opening-advice.test.ts
 │   │   │   ├── openings-copy.test.ts
 │   │   │   ├── openings-load.test.ts
 │   │   │   ├── openings-snapshot.test.ts
 │   │   │   ├── openings-source.test.ts
 │   │   │   ├── search-openings.test.ts
-│   │   │   └── snapshot-file.test.ts
+│   │   │   ├── snapshot-file.test.ts
+│   │   │   ├── text-phrase.test.ts
+│   │   │   └── text-store.test.ts
 │   │   ├── reference/
 │   │   │   ├── code-lists.test.ts
 │   │   │   ├── hiring-paths.test.ts
@@ -329,11 +335,15 @@ usajobs-mcp-server/
 │       ├── definitions.test.ts
 │       ├── get-announcement-failures.test.ts
 │       ├── get-announcement.tool.test.ts
+│       ├── keyword-search.test.ts
 │       ├── list-reference.tool.test.ts
 │       ├── no-sql-engine.test.ts
+│       ├── opening-filters.test.ts
+│       ├── place-and-department.test.ts
 │       ├── search-history-reading.test.ts
 │       ├── search-history.tool.test.ts
 │       ├── search-openings-live.test.ts
+│       ├── search-openings-phrase.test.ts
 │       ├── search-openings.tool.test.ts
 │       └── server-instructions.test.ts
 ├── .dockerignore

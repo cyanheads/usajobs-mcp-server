@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.2.1-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/usajobs-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/usajobs-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/usajobs-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.2.1-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/usajobs-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/usajobs-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/usajobs-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -50,10 +50,12 @@ Ships the [`usajobs-guide`](./skills/usajobs-guide/SKILL.md) agent skill (`skill
 ### `usajobs_search_openings` <sub>tool</sub>
 
 - `hiring_paths` names the applicant's groups, such as `vet`, `mspouse`, `fed-competitive`, `student`, or `disability`, and adds the jobs limited to them. Without it you get the jobs open to the public; `any` covers every group
-- `current_agency` adds jobs open only to that agency's own staff, and `targeted_only` drops those the public can also apply to. `limited_to_others` counts the matches that accept none of the groups you named
-- Filter by job (`series`, `agencies`, `keywords`, `clearances`, `travel_max`), place (`states`, `city`, `country`, `remote`), pay (`grade_min`, `grade_max`, `pay_plan`, `salary_min`), dates (`opened_since`, `closes_by`), and more
-- `keywords` match titles, series names, and agency and office names, not the announcement text. A four-digit `series` covers an occupation better, and a group such as `0800` a whole field
-- There is no search by distance, and telework can't be filtered: only the announcement text says whether it is allowed
+- `current_agency` adds internal postings filed by that agency. If the department would add more, the first page gives the count. Check the agency clarification for restrictions. `targeted_only` drops public postings, and `limited_to_others` counts matches that accept none of the groups you named
+- Filter by job (`series`, `agencies`, `keywords`, `clearances`, `travel_max`), place (`states`, `city`, `country`, `remote`), pay (`grade_min`, `grade_max`, `promotion_min`, `pay_plan`, `salary_min`), dates (`opened_since`, `closes_by`), and more
+- `keywords` searches titles, series names and hiring organizations. It recognizes spellings such as `healthcare` and `health care`. Use separate searches for alternatives. To cover an occupation, pass a four-digit `series`, or a group such as `0800` for a whole field
+- Use `text_phrase` with a series or agency to search the announcement itself, up to five combinations and 1,500 open announcements before other filters. For example, `{"agencies":["IN10"],"text_phrase":"housing"}` returns Park Service jobs with an excerpt from each matching section. Read the excerpts for context. A job can mention telework to rule it out
+- To find jobs that start at GS-7 or below and can reach GS-11, use `{"grade_max":"7","promotion_min":"11"}`. The job may already offer that grade at hire
+- `city` accepts a state and country with or without commas, as in `Portland OR USA`. There is no search by distance
 - `sort` is `newest` (default), `closing_soon`, or `salary`; up to 1,000 rows per page (default 25), continued with `cursor`
 - IT jobs in Texas at GS-12 and above, for a veteran: `{ "hiring_paths": ["vet"], "series": ["2210"], "states": ["TX"], "grade_min": "12" }`
 
@@ -63,6 +65,7 @@ Ships the [`usajobs-guide`](./skills/usajobs-guide/SKILL.md) agent skill (`skill
 
 - `id` is a nine-digit control number, an announcement number as printed, or a usajobs.gov job link. `sections` limits the text to parts such as `duties`, `qualifications`, or `how_to_apply`
 - Returns pay, dates, every location, who may apply, and the text in Markdown; the official version is at `url`. `agency_clarification` is the agency's own wording on who may apply, often narrower than the groups
+- `other_postings` suggests possible postings for different groups when an open job matches another in the saved listing. Check each control number separately
 - `text_status` is `complete`, `none_published`, or `unavailable`. An unknown number returns `found: false`, and one shared by several postings adds `candidates` to choose from
 
 ---
@@ -118,13 +121,13 @@ USAJOBS-specific:
 - Reads the keyless USAJOBS archive, which includes jobs closed to the public. The keyed [Search API](https://developer.usajobs.gov/api-reference/get-api-search) returns those only with special authorization
 - Openings come from a saved listing, refreshed about every three hours. Over stdio the refresh starts when a search finds the listing older than that
 - Agencies, series, and states can be given as codes or names, such as `VA`, `Forest Service`, or `GS-2210`. An unknown or ambiguous value fails with suggestions
-- It doesn't submit applications; people apply on usajobs.gov
+- `apply_on_usajobs` reports whether USAJOBS marks online applications as enabled. Follow the agency’s `how_to_apply` instructions, which may direct you to a separate site. The server does not submit applications
 
 Agent-friendly output:
 
 - Provenance: responses carry `source`, the time the data was read (`as_of` or `retrieved_at`), and each announcement's official `url`
 - Uncertainty stays visible: fields USAJOBS left out are absent, and `could_not_compare` counts announcements that lack what a filter needs
-- Empty searches say which filter or keyword to drop, and point to `city` or `states` when a keyword is a place
+- Empty searches say which filter or keyword to drop, and point to `city` or `states` when a keyword is a place or to `series` when moving a code there would find more jobs
 - Hiring paths are reported as published. No response says whether a person is eligible or qualified
 
 ## Getting started
@@ -188,7 +191,7 @@ When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/repor
 
 ### Local development
 
-Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+Requires [Bun v1.5.0](https://bun.sh/) or higher (or Node.js v24+).
 
 - **Clone and install:**
 

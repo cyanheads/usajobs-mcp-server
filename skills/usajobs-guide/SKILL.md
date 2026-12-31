@@ -4,7 +4,7 @@ description: Gates for the usajobs_* tools over US federal job announcements. Co
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Scope
@@ -22,10 +22,10 @@ What agencies advertised on USAJOBS, open or past. No key is needed. There are n
 
 ### Before telling a person about a job
 
-1. **Read the eligibility text to its end.** `open_to` can be wider than what the agency accepts. The agency clarification may narrow it to one career field or to people within commuting distance. It can also say nothing about who may apply, or only point to a "Who May Apply" list in `qualifications`, as Army announcements do. Read both before saying someone can apply, and say so when neither settles it.
-2. **For internal jobs, pass the employee's department as `current_agency`.** It is compared with the agency that posted the job, but an internal job can be open to the whole department. A Veterans Benefits Administration employee searched for under that name never sees the VA hospital jobs that accept any permanent VA employee. Then use Gate 1 to drop the jobs that take only one office's staff.
-3. **Look for the second posting.** Agencies often post one job twice: once for the public, and once for federal employees, veterans, and others with a hiring preference. The two have the same title and office, usually the same opening day, and different `open_to`. The text of one often gives the number of the other; if not, search the title in that agency with `hiring_paths` set to `any`. Each needs its own application, so tell someone who fits both about both.
-4. **Telework is only in the text.** No row, filter, or SQL column has it. `remote: false` doesn't rule it out, and `telework` in `appointment_types` is a type of appointment that is almost never used, so an empty result for it says nothing. Open the shortlist and look for the word in the whole text. It can be in `duties`, `requirements`, `qualifications`, or `other`, where a line about benefits in general is no promise for this job. Many texts don't mention it.
+1. **Read the eligibility text to its end.** `open_to` can be wider than what the agency accepts. The agency clarification may narrow it to one career field or to people within commuting distance. It can also say nothing about who may apply, or only point to a "Who May Apply" list in `qualifications`, as Army announcements do. Read both before saying someone can apply, and say so when neither settles it. Check `apply_on_usajobs` and read `how_to_apply` before directing someone to apply. The flag can disagree with the instructions, and the agency may use a separate site.
+2. **Check for internal postings across the department.** `current_agency` matches the office that filed the posting. A VA hospital can accept employees from all of VA, including Veterans Benefits Administration staff. Use the broader department code to find those postings, then read the clarification to rule out vacancies restricted to one office. The first page of an agency search can tell you how many postings the switch adds.
+3. **Check `other_postings` first.** One job can have separate announcements for the public and for people with a hiring preference. These are possible matches from the open listing. Open each control number and check its groups, dates and instructions. If the field is absent or the titles differ, look for a second announcement number in the text and search by title and agency with `hiring_paths: ["any"]`. For closed postings use history. Tell someone who fits both about both applications.
+4. **Check what the agency says about telework.** Search a series or agency with `text_phrase: "telework"` to find mentions. For each shortlisted job, omit `sections` in `usajobs_get_announcement` and read the entire text and `eligibility.agency_clarification`. A mention may rule out telework or describe benefits in general. `remote: false` leaves telework possible, and the rarely used `telework` appointment type tells you little. If the text is missing, try the announcement page. If it says nothing, report telework as unknown.
 5. **A city is the named duty station, not the area around it.** There is no search by distance. Military bases and neighboring towns are cities of their own: `San Antonio` leaves out Fort Sam Houston, Lackland AFB, and Randolph AFB. Pass a list of the places within reach, or search the state and read the locations.
 6. **Tell a pool from a vacancy.** An announcement that stays open for months for `many` or `few` openings, or has "Public Notice" or "Anticipated" in its title, may collect applicants for jobs that don't exist yet. The agency clarification, `summary`, `requirements`, or `evaluation` says so, sometimes for other announcements too. Don't present it as a job to be filled now.
 
@@ -52,7 +52,7 @@ What agencies advertised on USAJOBS, open or past. No key is needed. There are n
    | Student | Run two searches: `student` with `internships` in `appointment_types`, and `student` with `targeted_only: true` (no `appointment_types`) | Many student internships use `Permanent`, `Temporary`, or other appointment types, while `targeted_only` alone drops internships also open to the public |
 
 2. Shortlist by place, pay, and closing date (Gates 5 to 8).
-3. Open each one with `usajobs_get_announcement` and check who may apply, telework, and the second posting (Gates 1, 3, 4, 6).
+3. Open each one with `usajobs_get_announcement` and check who may apply, how to apply, telework, and possible second postings (Gates 1, 3, 4, 6).
 
 ## Workflows
 
@@ -60,7 +60,7 @@ What agencies advertised on USAJOBS, open or past. No key is needed. There are n
 
 **SQL over history.** Where the SQL tools are listed, the first page of a history result stages all its matches as four tables, named in `dataset`: `<dataset>_announcements`, `_locations`, `_paths`, and `_series`. Call `usajobs_dataframe_describe` with the dataset name for the columns, then `usajobs_dataframe_query`. Every history call stages a dataset of its own, and one query can name several. They last six hours at most, less when newer ones need the room.
 
-- History has no filter for the groups an announcement accepted. Join `_paths` for that. Before May 2018, `fed-competitive`, `fed-internal-search`, and `land` were rare or unused (internal jobs were mostly `special-authorities` or `custom`); `service_type` and `closing_type` start in August–September 2018, and `promotion_potential` is often NULL before June 2018. `open_to_public` is NULL when no hiring paths were published (mostly February–April 2018), so `WHERE NOT open_to_public` excludes unknown rows.
+- History has no filter for the groups an announcement accepted. Join `_paths` for that. Before May 2018, `fed-competitive`, `fed-internal-search`, and `land` were rare or unused (internal jobs were mostly `special-authorities` or `custom`); `service_type` and `closing_type` became common in August–September 2018, and `promotion_potential` is often NULL before June 2018. `open_to_public` is NULL when no hiring paths were published (mostly February–April 2018), so `WHERE NOT open_to_public` excludes unknown rows.
 - `_paths`, `_series`, and `_locations` have several rows for one announcement. After a join, count `DISTINCT control_number`.
 - Datasets can overlap, and `UNION` over all columns keeps both copies because `retrieved_at` differs. Select named columns without it.
 - For Gate 7, `location_count = 1` still lets in remote and negotiable jobs. Join `_locations` and require `state IS NOT NULL`.

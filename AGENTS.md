@@ -2,9 +2,9 @@
 
 **Server:** usajobs-mcp-server
 **Version:** 0.2.1
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
-**Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.29`
+**Engines:** Bun ≥1.5.0, Node ≥24.0.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.6.0
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -44,7 +44,7 @@ Wraps the keyless USAJOBS API at `data.usajobs.gov`, run by the US Office of Per
 | `services/announcements/` | `Announcement`, the form every record is normalized to; the filters search and history share, each answering pass, fail, or unknown; the sort orders and the page after a cursor; what a search can say about its keywords and cities. No state | the raw schemas, `CodeNames` |
 | `services/announcements/announcement-lookup.ts`, `announcement-text.ts`, `html-to-markdown.ts` | One announcement by any of its numbers or its link, the record and the text read at once; the text by section, as Markdown. No state | `UsajobsClient` |
 | `services/windows/` | `WindowStore`: resumable reads of one scope (series, agency, or everything) and date window, kept in memory for the call that continues them; a window's total is kept longer than its unfinished pages | `UsajobsClient` |
-| `services/openings/` | `OpeningsSnapshot`: the open announcements in memory, with a copy on disk, refreshed every three hours over HTTP and on demand over stdio. `findOpenings()`: the snapshot, or without one a search's own scope read live. `searchOpenings()`: one search over rows in memory | `UsajobsClient`, `WindowStore` |
+| `services/openings/` | `OpeningsSnapshot`: the open announcements in memory, with a copy on disk, refreshed every three hours over HTTP and on demand over stdio. `findOpenings()`: the snapshot, or without one a search's own scope read live. `TextStore` shares scoped announcement text reads for `text_phrase`. `searchOpenings()` filters the rows in memory. Detail calls use `peek()` to identify possible counterparts without a listing load | `UsajobsClient`, `WindowStore` |
 | `services/history/` | `readHistory()`: every announcement of a scope and window, or only counts when there are over 10,000, by year for the whole government. `searchHistory()`: one search over what was read, with the counts of a first page. No state | `WindowStore` |
 | `services/canvas-bridge/` | `CanvasBridge`: the matches of a history search as four SQL tables, kept six hours at most, and the SELECTs over them. `dataset-tables.ts` defines each column once: type, description, value | the framework's `core.canvas` |
 | `mcp-server/tools/shared/` | What tools have in common: input fields, the codes in filters, page size, cursors, attribution, the announcement row | `CodeLists` |
@@ -198,6 +198,7 @@ await createApp({
     const { cacheDir } = getServerConfig();  // a bad value stops startup here
     const client = initUsajobsClient(core.config.mcpServerVersion);
     initCodeLists(client);
+    initTextStore(client);
     initOpeningsSnapshot(client, cacheDir).start(core.config.mcpTransportType);
     // … the window store and the canvas bridge
   },
@@ -206,6 +207,7 @@ await createApp({
     await disposeOpeningsSnapshot();
     await disposeCodeLists();
     // … the window store
+    disposeTextStore();
     disposeUsajobsClient();          // last: what the others are loading waits in its queue
   },
 });
@@ -276,7 +278,7 @@ src/
     reference/                          # Code lists, fixed tables, resolvers, reference topics
     announcements/                      # The normalized announcement, its text, filters, sort orders
     windows/                            # Resumable reads of one scope and date window
-    openings/                           # The snapshot, where a search reads from, the search itself
+    openings/                           # The snapshot, scoped phrase search, filters and counterpart postings
     history/                            # Reading a past window, counting and paging it
     canvas-bridge/                      # Staging history results as SQL tables
   mcp-server/
@@ -377,7 +379,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run audit:fix` | `bun audit fix` — upgrade vulnerable packages to the lowest safe version within existing ranges (`--dry-run` previews, `--latest` rewrites ranges). First response when `devcheck` flags a transitive advisory; then `bun update <name>`, then `bun dedupe` |
 | `bun run audit:refresh` | Delete `bun.lock` and reinstall. Last resort after `audit:fix`, `bun update <name>`, and `bun dedupe` — re-resolves every ranged dep (the framework pin included) and rewrites the lockfile as `lockfileVersion: 2` |
 | `bun run lint:mcp` | Run the MCP definition linter standalone (rule catalog: `api-linter` skill) |
-| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree (run by devcheck) |
+| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree, one `@opentelemetry/api` version for the framework and the OTel SDK (run by devcheck) |
 | `bun run list-skills` | Print the skill registry |
 | `bun run tree` | Generate directory structure doc |
 | `bun run format` | Auto-fix formatting (safe fixes only) |

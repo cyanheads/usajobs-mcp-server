@@ -11,7 +11,7 @@ const SUBJECT =
   'USAJOBS lists US federal civilian jobs. Each announcement names the groups it accepts, and agencies reject applications from anyone else.';
 
 const SEARCH_OPENINGS =
-  "Start with usajobs_search_openings: without hiring_paths it returns jobs open to the public; hiring_paths (vet, fed-competitive, mspouse and others) and current_agency add jobs limited to the applicant's groups, and limited_to_others counts what was left out. keywords match titles, series names, and organizations, not announcement text, so pass a four-digit series to cover an occupation, or a group such as 0800 for a whole field.";
+  "Start with usajobs_search_openings. Without hiring_paths it returns jobs open to the public. hiring_paths (vet, fed-competitive, mspouse and others) and current_agency add jobs limited to the applicant's groups, and limited_to_others counts what was left out. Use keywords for titles, series names and organizations. Pass a four-digit series to cover an occupation or a group such as 0800 for a whole field. To look for a mention in the announcement itself, use text_phrase with a series or agency and read each excerpt for context. Combine grade_max for entry with promotion_min for the grade the job could reach.";
 
 const OPENINGS_COPY =
   'Openings come from a copy refreshed about every three hours and dated by as_of. Without a recent copy the full listing takes a minute or more to load: name single series or agencies to get an answer meanwhile, or call again on snapshot_loading.';
