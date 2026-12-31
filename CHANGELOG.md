@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.2](changelog/0.2.x/0.2.2.md) — 2026-12-30
+
+Search open announcements for a phrase and read matching excerpts, then compare possible postings of the same job for different hiring groups.
+
 ## [0.2.1](changelog/0.2.x/0.2.1.md) — 2026-12-24
 
 Search place and keyword fixes, plain-text HTML cleanup, pasted ID normalization, shared window reads, 2018 history disclosures, and open-title series lookup.
